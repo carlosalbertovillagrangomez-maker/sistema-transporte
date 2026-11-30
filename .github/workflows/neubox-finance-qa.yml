@@ -1,0 +1,23 @@
+name: NEUBOX finance QA - Dispatcher
+on:
+  push:
+    branches: [feature/neubox-finance-qa-2026-11-29]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/*.test.js
+      - run: npx eslint src/financeQa.js src/financeQaApi.js src/TripLogixFinanceQA.jsx src/main.jsx
+      - run: npm run build

@@ -52,7 +52,7 @@ const getCountryFromTimezone = () => {
         const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
         if (/Bogota|Colombia/i.test(timezone)) return 'Colombia';
         if (/Mexico|Monterrey|Chihuahua|Tijuana|Hermosillo|Mazatlan|Merida|Cancun/i.test(timezone)) return 'México';
-    } catch (_) {}
+    } catch { /* Se conserva la zona horaria predeterminada de México. */ }
     return 'México';
 };
 
@@ -258,7 +258,7 @@ const readRecentAddresses = () => {
     try {
         const parsed = JSON.parse(localStorage.getItem(RECENT_ADDRESS_STORAGE_KEY) || '[]');
         return Array.isArray(parsed) ? parsed.filter(item => item?.address).slice(0, 6) : [];
-    } catch (_) {
+    } catch {
         return [];
     }
 };
@@ -268,7 +268,7 @@ const rememberRecentAddress = (place) => {
     const current = readRecentAddresses();
     const normalized = String(place.address).trim().toLocaleLowerCase('es');
     const next = [place, ...current.filter(item => String(item.address || '').trim().toLocaleLowerCase('es') !== normalized)].slice(0, 6);
-    try { localStorage.setItem(RECENT_ADDRESS_STORAGE_KEY, JSON.stringify(next)); } catch (_) {}
+    try { localStorage.setItem(RECENT_ADDRESS_STORAGE_KEY, JSON.stringify(next)); } catch { /* Las direcciones recientes siguen disponibles en la sesión actual. */ }
     return next;
 };
 
@@ -276,7 +276,11 @@ const AddressAutocomplete = ({ isLoaded, value, onSelect, onInputChange, placeho
     const [inputValue, setInputValue] = useState(value || '');
     const autocompleteRef = useRef(null);
     const [recentAddresses, setRecentAddresses] = useState(() => readRecentAddresses());
-    useEffect(() => { setInputValue(value || ''); }, [value]);
+    const [previousValue, setPreviousValue] = useState(value);
+    if (previousValue !== value) {
+        setPreviousValue(value);
+        setInputValue(value || '');
+    }
     const generalFavs = favorites.filter(f => !f.assignedTo || f.assignedTo === 'General');
     const personalFavs = favorites.filter(f => f.assignedTo && f.assignedTo !== 'General');
     const options = { fields: ["address_components", "geometry", "formatted_address"] };
@@ -349,9 +353,13 @@ const AddressAutocomplete = ({ isLoaded, value, onSelect, onInputChange, placeho
 };
 
 const EmployeeSearch = ({ employees, value, onSelect, placeholder }) => {
-    const [query, setQuery] = useState('');
+    const [query, setQuery] = useState(value || '');
     const [open, setOpen] = useState(false);
-    useEffect(() => { setQuery(value || ''); }, [value]);
+    const [previousValue, setPreviousValue] = useState(value);
+    if (previousValue !== value) {
+        setPreviousValue(value);
+        setQuery(value || '');
+    }
     const filtered = employees.filter(e => e.assignedTo?.toLowerCase().includes(query.toLowerCase()) || e.address?.toLowerCase().includes(query.toLowerCase()));
 
     return (
@@ -465,11 +473,6 @@ const buildCanonicalClientRoster = (clientObj) => {
 
 
 // FUNCIONES MATEMÁTICAS DE DISTANCIA
-const getDistance = (p1, p2) => {
-    const R = 6371; const dLat = (p2.lat - p1.lat) * Math.PI / 180; const dLon = (p2.lng - p1.lng) * Math.PI / 180;
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(p1.lat * Math.PI / 180) * Math.cos(p2.lat * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
-    return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
-};
 
 const getPlanSortTimestamp = (route) => {
     if (String(route?.serviceType || '').toLowerCase().includes('prioritario')) {
@@ -529,7 +532,7 @@ export default function Planificacion() {
               try {
                   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
                   if (/Bogota|Colombia/i.test(timezone)) setLocalMapCenter({ lat: 4.7110, lng: -74.0721 });
-              } catch (_) {}
+              } catch { /* Se conserva el centro predeterminado del mapa. */ }
           },
           { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
       );
@@ -556,7 +559,7 @@ export default function Planificacion() {
   const [routeInfo, setRouteInfo] = useState({ totalDistance: 0, totalDuration: 0, segments: [], geometry: [] });
   const [calculatedEtas, setCalculatedEtas] = useState([]);
   const [startTimeDisplay, setStartTimeDisplay] = useState('');
-  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
+  const [, setIsLoadingRoute] = useState(false);
 
   // === ESTADOS MÓDULO CARPOOLING INTELIGENTE (WIZARD) ===
   const [showCarpoolModal, setShowCarpoolModal] = useState(false);
@@ -1480,7 +1483,6 @@ export default function Planificacion() {
       }
   };
 
-  const isEmpInAnyGroup = (name) => { return carpoolGroups.some(g => g.employees.some(e => e.assignedTo === name)); };
 
   const addEmployeeToGroup = async (groupId, empObj) => {
       if(!empObj) return;
@@ -1512,7 +1514,11 @@ export default function Planificacion() {
 
       const activeEmps = employeeRoster
           .filter(emp => emp.included)
-          .map(({ rosterUserKey, ...employee }) => employee);
+          .map(item => {
+              const employee = { ...item };
+              delete employee.rosterUserKey;
+              return employee;
+          });
 
       if(activeEmps.length === 0) return alert("No hay empleados seleccionados para planificar.");
 
@@ -1614,16 +1620,6 @@ export default function Planificacion() {
                   const distB = Math.pow(parseFloat(b.lat) - ofiCoords.lat, 2) + Math.pow(parseFloat(b.lon || b.lng) - ofiCoords.lng, 2);
                   return distA - distB;
               });
-          }
-
-          // Una ruta explícita de archivo conserva puntos individuales y no fuerza
-          // punto compartido: el archivo manda sobre la optimización automática.
-          let isShared = false;
-          if (!routeLabel && !orderedEmployees.some(emp => emp?.aiImported)) {
-              const hourStr = tKey ? tKey.split(':')[0] : '8';
-              const hour = parseInt(hourStr, 10) || 8;
-              if (mode === 'Ida' && hour >= 7) isShared = true;
-              if (mode === 'Regreso' && hour < 20) isShared = true;
           }
 
           const driver = resolveAiDriver(orderedEmployees, routeLabel);

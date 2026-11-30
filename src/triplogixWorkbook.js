@@ -39,12 +39,6 @@ const sheetRows = (book, name) => {
   });
 };
 
-const addressLike = value => {
-  const s = clean(value);
-  // Direcciones expresas: calle/número, colonia/CP o ubicación descriptiva.
-  // Alias como "PLAZA VALLARTA" no se geocodifican a ciegas.
-  return s.length >= 12 && (/\d{3,}/.test(s) || /\b(calle|av\.?|avenida|blvd|boulevard|col\.?|colonia|calzada|carretera|privada|periferico|periférico)\b/i.test(s));
-};
 
 const mergedLookup = (book) => {
   const names = new Map();

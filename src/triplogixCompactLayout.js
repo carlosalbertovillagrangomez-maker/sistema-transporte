@@ -4,7 +4,7 @@
 // columnas de una plantilla semanal, sin exigir reestructurar la hoja original.
 
 const normalize = (value, norm) => norm(value)
-  .replace(/[\\/|:;.,_()\-]+/g, ' ')
+  .replace(/[\\/|:;.,_()-]+/g, ' ')
   .replace(/\s+/g, ' ')
   .trim();
 

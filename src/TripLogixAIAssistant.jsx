@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Sparkles, Upload, X, KeyRound, Loader2, FileSpreadsheet, Image as ImageIcon, FileText, Eye, EyeOff, CheckCircle2, AlertTriangle, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { hasScheduledMode, groupScheduleForMode } from './triplogixScheduleReview';
+import { groupScheduleForMode } from './triplogixScheduleReview';
 import { isOperationalWorkbook, extractOperationalWorkbook, toPlanningRow } from './triplogixWorkbook';
 
 const GEMINI_KEY_STORAGE = 'triplogix_gemini_api_key';

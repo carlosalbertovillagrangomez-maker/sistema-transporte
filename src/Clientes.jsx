@@ -19,7 +19,11 @@ const AddressAutocomplete = ({ value, onSelect, placeholder }) => {
     const [inputValue, setInputValue] = useState(value || '');
     const autocompleteRef = useRef(null);
 
-    useEffect(() => { setInputValue(value || ''); }, [value]);
+    const [previousValue, setPreviousValue] = useState(value);
+    if (previousValue !== value) {
+        setPreviousValue(value);
+        setInputValue(value || '');
+    }
 
     const options = {
         fields: ["address_components", "geometry", "formatted_address"],

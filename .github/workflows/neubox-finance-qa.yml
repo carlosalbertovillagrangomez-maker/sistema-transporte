@@ -19,5 +19,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --test tests/*.test.js
-      - run: npx eslint src/financeQa.js src/financeQaApi.js src/TripLogixFinanceQA.jsx src/main.jsx
-      - run: npm run build
+      - name: Lint complete repository
+        run: npx eslint .
+      - name: Build application
+        if: always()
+        run: npm run build

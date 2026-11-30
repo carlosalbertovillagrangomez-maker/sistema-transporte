@@ -29,7 +29,7 @@ const parseDateTime = (date, time) => {
   const normalizedDate = /^\d{4}-\d{2}-\d{2}$/.test(d)
     ? d
     : (() => {
-        const parts = d.split(/[\/\-]/).map(Number);
+        const parts = d.split(/[/-]/).map(Number);
         if (parts.length !== 3) return '';
         const [a,b,c] = parts;
         if (a > 1900) return `${String(a).padStart(4,'0')}-${String(b).padStart(2,'0')}-${String(c).padStart(2,'0')}`;

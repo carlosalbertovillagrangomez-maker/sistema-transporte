@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 // FIREBASE
 import { db } from './firebase';
 import { collection, onSnapshot } from 'firebase/firestore';
+import TripLogixLiveProgram from './TripLogixLiveProgram.jsx';
 
 // GOOGLE MAPS
 import { GoogleMap, useJsApiLoader, Marker, Polyline } from '@react-google-maps/api';
@@ -332,6 +333,7 @@ export default function Historial() {
   const [selectedRoute, setSelectedRoute] = useState(null);
 
   const [allRoutes, setAllRoutes] = useState([]);
+  const [programSync,setProgramSync]=useState('loading');
 
   // Filtros
   const [filterDateStart, setFilterDateStart] = useState('');
@@ -372,7 +374,9 @@ export default function Historial() {
     setLoadError('');
     const unsubscribe = onSnapshot(
       collection(db, 'rutas'),
+      {includeMetadataChanges:true},
       snapshot => {
+        setProgramSync(snapshot.metadata.hasPendingWrites?'pending':snapshot.metadata.fromCache?'cache':'live');
         const routesArr = snapshot.docs.map(routeDoc => ({ id: routeDoc.id, ...routeDoc.data() }));
         setAllRoutes(routesArr);
         setUniqueDrivers([...new Set(routesArr.map(route => route.driver).filter(Boolean))].sort());
@@ -380,6 +384,7 @@ export default function Historial() {
         setIsLoadingRoutes(false);
       },
       error => {
+        setProgramSync('error');
         console.error('No se pudo cargar el historial:', error);
         setLoadError('No fue posible cargar los reportes. Revisa la conexión o los permisos de Firestore.');
         setIsLoadingRoutes(false);
@@ -562,6 +567,7 @@ export default function Historial() {
           </div>
       </div>
 
+      <TripLogixLiveProgram routes={allRoutes} sync={programSync} report/>
       <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 mb-4 flex flex-col lg:flex-row lg:items-center gap-3">
           <div className="flex gap-2 flex-wrap">
               {['Todos', 'Inmediatos', 'Programados', 'Cancelados', 'No realizados'].map(tab => (

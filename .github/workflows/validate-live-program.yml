@@ -1,0 +1,21 @@
+name: Validar programación compartida y reporte club
+on:
+  push:
+    branches: [feature/programacion-en-vivo-reporte-club-2026-12-02]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/*.test.js
+      - run: npm run build

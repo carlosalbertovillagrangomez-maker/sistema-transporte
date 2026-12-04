@@ -6,7 +6,9 @@ import { GoogleMap, useJsApiLoader, Marker, Polyline, Autocomplete } from '@reac
 
 // FIREBASE
 import { db } from './firebase';
-import { collection, addDoc, onSnapshot, doc, query, orderBy, deleteDoc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, doc, deleteDoc, updateDoc, runTransaction } from 'firebase/firestore';
+import TripLogixLiveProgram from './TripLogixLiveProgram.jsx';
+import {planFingerprint} from './triplogixLiveProgram.js';
 import TripLogixExcelImporter from './TripLogixExcelImporter';
 import TripLogixOperationalImporter from './TripLogixOperationalImporter';
 import TripLogixWhatsAppActions from './TripLogixWhatsAppActions';
@@ -539,6 +541,8 @@ export default function Planificacion() {
   const [availableDrivers, setAvailableDrivers] = useState([]);
   const [availableClients, setAvailableClients] = useState([]);
   const [routesList, setRoutesList] = useState([]);
+  const [programSync,setProgramSync]=useState('loading');
+  const editBaseline=useRef('');
   const [planDriverSearch, setPlanDriverSearch] = useState('');
   const [planDriverFilter, setPlanDriverFilter] = useState('');
   const [planDateFilter, setPlanDateFilter] = useState('');
@@ -618,7 +622,10 @@ export default function Planificacion() {
   useEffect(() => {
     const u1 = onSnapshot(collection(db, "conductores"), (s) => setAvailableDrivers(s.docs.map(d => ({id: d.id, ...d.data()})).sort(comparePeopleAZ)));
     const u2 = onSnapshot(collection(db, "clientes"), (s) => setAvailableClients(s.docs.map(d => ({id: d.id, ...d.data()})).sort(comparePeopleAZ)));
-    const u3 = onSnapshot(query(collection(db, "rutas"), orderBy("createdDate", "desc")), (s) => setRoutesList(s.docs.map(d => ({id: d.id, ...d.data()}))));
+    const u3 = onSnapshot(collection(db,"rutas"),{includeMetadataChanges:true},s=>{
+      setRoutesList(s.docs.map(d=>({...d.data(),id:d.id})));
+      setProgramSync(s.metadata.hasPendingWrites?'pending':s.metadata.fromCache?'cache':'live');
+    },error=>{console.error('Programación sin sincronización',error);setProgramSync('error');});
     return () => { u1(); u2(); u3(); };
   }, []);
 
@@ -829,6 +836,7 @@ export default function Planificacion() {
           ? routesList.find(item => item.id === editingPlannedRouteId)
           : null;
 
+      if (editingPlannedRouteId && !existingRoute) return alert('La ruta ya no está disponible. No se guardó otra ruta.');
       const occasionalSchedule = validWalkUpPassengers.map((passenger, index) => ({
           stopIndex: 0,
           passengerName: passenger.name,
@@ -1012,7 +1020,15 @@ export default function Planificacion() {
               // Mantener siempre la primera fotografía del plan, aunque se edite.
               rutaSave.originalPlan = existingRoute.originalPlan || immutablePlan;
 
-              await updateDoc(doc(db, "rutas", editingPlannedRouteId), rutaSave);
+              const ref=doc(db,"rutas",editingPlannedRouteId);
+              await runTransaction(db,async tx=>{
+                  const current=await tx.get(ref);
+                  if(!current.exists()||planFingerprint(current.data())!==editBaseline.current)
+                      throw new Error('Otro operador cambió esta ruta. Cierra la edición y vuelve a abrirla desde la programación actual; no se sobrescribieron los cambios.');
+                  const patch={...rutaSave};
+                  delete patch.chat;
+                  tx.update(ref,patch);
+              });
               alert("✅ Ruta planeada actualizada. El plan original quedó conservado para auditoría.");
           } else {
               await addDoc(collection(db, "rutas"), rutaSave);
@@ -1037,6 +1053,7 @@ export default function Planificacion() {
           return;
       }
 
+      editBaseline.current=planFingerprint(route);
       setEditingPlannedRouteId(route.id);
       const isWalkUp = route?.serviceModel === 'walk_up';
       setWalkUpMode(isWalkUp);
@@ -2531,6 +2548,7 @@ export default function Planificacion() {
           </div>
       </div>
 
+      <TripLogixLiveProgram routes={routesList} sync={programSync}/>
       <div className="flex-1 flex flex-col xl:flex-row gap-4 xl:gap-6 overflow-visible xl:overflow-hidden min-h-0">
           {/* LISTA DE RUTAS MANUALES */}
           <div className="w-full xl:w-1/3 flex flex-col gap-4 overflow-visible xl:overflow-y-auto xl:pr-2 pb-4 scrollbar-thin shrink-0">

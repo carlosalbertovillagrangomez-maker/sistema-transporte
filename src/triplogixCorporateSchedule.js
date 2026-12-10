@@ -26,7 +26,7 @@ export const normalizeShiftLocation = source => {
     : {type:'home',meetingPointId:''};
 };
 export const emptyWeeklySchedule = () => Object.fromEntries(WEEK_DAYS.map(day => [
-  day.key,{active:false,entrada:'08:00',salida:'17:00',
+  day.key,{active:false,entrada:'',salida:'',
     entradaLocation:{type:'home',meetingPointId:''},
     salidaLocation:{type:'home',meetingPointId:''}}
 ]));
@@ -37,14 +37,28 @@ export const normalizeWeeklySchedule = source => {
     const item=input[day.key]||{};
     return [day.key,{
       active:item.active===true,
-      entrada:isTime(item.entrada)?item.entrada:'08:00',
-      salida:isTime(item.salida)?item.salida:'17:00',
+      entrada:string(item.entrada),
+      salida:string(item.salida),
+      configured:item.configured===true||item.active===true,
       entradaLocation:normalizeShiftLocation(item.entradaLocation),
       salidaLocation:normalizeShiftLocation(item.salidaLocation)
     }];
   }));
 };
 
+// Historical user-level hours are defaults only, not an assumption of attendance.
+export const employeeWeeklySchedule = user => {
+  const result=normalizeWeeklySchedule(user?.weeklySchedule);
+  for(const day of WEEK_DAYS){
+    const raw=user?.weeklySchedule?.[day.key];
+    if(!raw||(!raw.active&&!raw.configured&&(!raw.entrada||raw.entrada==='08:00')&&(!raw.salida||raw.salida==='17:00'))){
+      result[day.key].entrada=isTime(user?.entrada)?user.entrada:'';
+      result[day.key].salida=isTime(user?.salida)?user.salida:'';
+    }
+  }
+  return result;
+};
+export const validWeeklyShift=shift=>!shift?.active||Boolean((shift.entrada||shift.salida)&&(!shift.entrada||isTime(shift.entrada))&&(!shift.salida||isTime(shift.salida)));
 export const weekdayForDate = date => {
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return null;
   const d=new Date(date+'T12:00:00');
@@ -77,13 +91,15 @@ export const dailyCorporateRoster = (company,date,mode) => {
     const shift=user?.weeklySchedule?.[day.key];
     if(shift?.active!==true){inactive.push(name);continue;}
     const time=string(isExit?shift.salida:shift.entrada);
+    if(!time&&string(isExit?shift.entrada:shift.salida)){inactive.push(name);continue;}
     const locations=company?.locations||[];
     const home=locations.find(loc=>
       normalized(loc.assignedTo)===normalized(name)&&string(loc.address))||
       locations.find(loc=>string(user.address)&&normalized(loc.address)===normalized(user.address));
-    const homeAddress=string(home?.address||user.address||user.domicilio||user.direccion);
-    const homeLat=home?.lat??user.lat??null;
-    const homeLng=home?.lng??home?.lon??user.lng??user.lon??null;
+    const profileHome=user.homeSource==='profile';
+    const homeAddress=string(profileHome?user.address:(home?.address||user.address||user.domicilio||user.direccion));
+    const homeLat=profileHome?(user.lat??null):(home?.lat??user.lat??null);
+    const homeLng=profileHome?(user.lng??user.lon??null):(home?.lng??home?.lon??user.lng??user.lon??null);
     const location=normalizeShiftLocation(isExit?shift.salidaLocation:shift.entradaLocation);
     const meeting=location.type==='meeting'
       ? (company?.meetingPoints||[]).find(point=>string(point.id)===location.meetingPointId)

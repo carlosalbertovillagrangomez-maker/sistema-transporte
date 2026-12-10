@@ -92,6 +92,6 @@ test('horarios nuevos comienzan desactivados y se normalizan con límites',()=>{
   assert.ok(WEEK_DAYS.every(d=>blank[d.key].active===false));
   const normalized=normalizeWeeklySchedule({lunes:{active:true,entrada:'50:00',salida:'18:30'}});
   assert.equal(normalized.lunes.active,true);
-  assert.equal(normalized.lunes.entrada,'08:00');
+  assert.equal(normalized.lunes.entrada,'50:00'); // No sustituir datos inválidos por horas inventadas.
   assert.equal(normalized.lunes.salida,'18:30');
 });

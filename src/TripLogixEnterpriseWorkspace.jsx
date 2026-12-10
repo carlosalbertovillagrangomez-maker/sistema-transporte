@@ -1,9 +1,11 @@
-import React, {useRef,useState} from 'react';
+import React, {useRef,useState,useEffect} from 'react';
 import {Autocomplete} from '@react-google-maps/api';
-import {addDoc,collection,doc,updateDoc} from 'firebase/firestore';
+import {addDoc,collection} from 'firebase/firestore';
+import {saveCompanyChanges,readCompanyFromServer} from './triplogixCompanyTransaction.js';
+import {companyIsDirty,changedEmployeeNames} from './triplogixCompanyMerge.js';
 import {Building2,CalendarDays,Check,ChevronLeft,FileSpreadsheet,MapPin,Maximize2,Minimize2,Plus,Save,Trash2,Users,X} from 'lucide-react';
 import {db} from './firebase';
-import {WEEK_DAYS,emptyWeeklySchedule,normalizeWeeklySchedule,normalizeShiftLocation,validCoords} from './triplogixCorporateSchedule.js';
+import {WEEK_DAYS,emptyWeeklySchedule,employeeWeeklySchedule,validWeeklyShift,normalizeShiftLocation,validCoords} from './triplogixCorporateSchedule.js';
 
 const clone = obj => JSON.parse(JSON.stringify(obj));
 const blankCompany=()=>({name:'',type:'Empresa',phone:'',email:'',users:[],meetingPoints:[],
@@ -29,10 +31,16 @@ function PlaceInput({value,onText,onChoose,placeholder}){
 }
 const dayStyle='border rounded-lg p-2 bg-slate-50 border-slate-200';
 
-export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,onClose}){
+export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,onClose,liveStatus='loading'}){
   const [companyId,setCompanyId]=useState(initial?.id||'');
   const [company,setCompany]=useState(()=>initial?clone(initial):blankCompany());
   const [tab,setTab]=useState('empresa');
+  const baseline=useRef(initial?clone(initial):blankCompany());
+  const savingRef=useRef(false);
+  const lastSeenSnapshot=useRef(initial);
+  const [feedback,setFeedback]=useState('');
+  const [remoteNames,setRemoteNames]=useState([]);
+  const [remoteChanged,setRemoteChanged]=useState(false);
   const [busy,setBusy]=useState(false);
   const [addressIndex,setAddressIndex]=useState(null);
   const [search,setSearch]=useState('');
@@ -43,6 +51,33 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
   const [expanded,setExpanded]=useState(false);
   const companies=clients.filter(client=>client.type==='Empresa');
   const employees=company.users||[];
+  const liveCompany=companies.find(c=>c.id===companyId);
+  const dirty=companyIsDirty(baseline.current,company);
+  useEffect(()=>{
+    if(!companyId||!liveCompany||liveStatus!=='live'||lastSeenSnapshot.current===liveCompany)return;
+    lastSeenSnapshot.current=liveCompany;
+    if(savingRef.current)return;
+    const changed=companyIsDirty(baseline.current,liveCompany);
+    if(!changed)return;
+    const names=changedEmployeeNames(baseline.current.users,liveCompany.users);
+    setRemoteNames(names);setRemoteChanged(true);
+    if(!dirty&&addressIndex===null){
+      baseline.current=clone(liveCompany);setCompany(clone(liveCompany));setRemoteChanged(false);
+      setFeedback('Programación actualizada desde el servidor.');
+    }
+  },[liveCompany,companyId,liveStatus,dirty,addressIndex]);
+  const reloadFromServer=async()=>{
+    if(!companyId||savingRef.current)return;
+    if(dirty&&!window.confirm('¿Descartar tus cambios locales y cargar la versión guardada? Puedes exportar tu plantilla antes de descartarla.'))return;
+    savingRef.current=true;setBusy(true);
+    try{
+      const saved=await readCompanyFromServer(companyId);
+      lastSeenSnapshot.current=liveCompany;
+      baseline.current=clone(saved);setCompany(clone(saved));setRemoteChanged(false);setRemoteNames([]);setAddressIndex(null);
+      setFeedback('Versión guardada cargada desde el servidor.');
+    }catch(error){setFeedback('No se pudo consultar el servidor. Tu borrador se conserva: '+error.message);}
+    finally{savingRef.current=false;setBusy(false);}
+  };
   const visibleEmployees=employees.map((user,index)=>({user,index}))
     .filter(({user})=>norm(user.name).includes(norm(search)));
   const totalPages=Math.max(1,Math.ceil(visibleEmployees.length/PAGE_SIZE));
@@ -52,13 +87,13 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
   const setInfo=(key,value)=>setCompany(prev=>({...prev,[key]:value}));
   const editUser=(i,changes)=>setCompany(prev=>({...prev,users:prev.users.map((u,index)=>
     index===i?{...u,...changes}:u)}));
-  const editShift=(i,day,key,value)=>{
-    const current=normalizeWeeklySchedule(employees[i]?.weeklySchedule);
-    editUser(i,{weeklySchedule:{...current,[day]:{...current[day],[key]:value}}});
-  };
+  const editShift=(i,day,key,value)=>setCompany(prev=>({...prev,users:prev.users.map((u,index)=>{
+    if(i!==index)return u;
+    const current=employeeWeeklySchedule(u);
+    return {...u,weeklySchedule:{...current,[day]:{...current[day],[key]:value,configured:true}}};
+  })}));
   const hasUnsavedChanges=()=>{
-    const original=companyId?companies.find(x=>x.id===companyId):blankCompany();
-    return JSON.stringify(company)!==JSON.stringify(original||blankCompany());
+    return companyIsDirty(baseline.current,company);
   };
   const guardedClose=()=>{
     if(hasUnsavedChanges()&&!window.confirm('Tienes cambios sin guardar. ¿Quieres salir y descartarlos?'))return;
@@ -70,7 +105,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
     setPage(0);
     setSearch('');
     setCompanyId(id);
-    setCompany(found?clone(found):blankCompany());
+    const next=found?clone(found):blankCompany();lastSeenSnapshot.current=found;baseline.current=clone(next);setCompany(next);setRemoteNames([]);setRemoteChanged(false);setFeedback('');
     setAddressIndex(null);setTab('empresa');
   };
   const editSite=(index,changes)=>setCompany(prev=>{
@@ -119,9 +154,10 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
     return meetingPoints.find(p=>p.id===choice.meetingPointId)?.alias||'Punto no disponible';
   };
   const editHome=(index,point)=>{
-    editUser(index,{address:point.address,lat:point.lat,lon:point.lon,lng:point.lon});
+    editUser(index,{address:point.address,lat:point.lat,lon:point.lon,lng:point.lon,homeSource:'profile'});
   };
   const save=async()=>{
+    if(savingRef.current)return;
     const name=String(company.name||'').trim();
     if(!name)return alert('Indica el nombre de la empresa.');
     if(companies.some(c=>c.id!==companyId&&norm(c.name)===norm(name)))
@@ -146,44 +182,39 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
       names.add(person);
       for(const day of WEEK_DAYS){
         const shift=user.weeklySchedule?.[day.key];
-        for(const choice of [shift?.entradaLocation,shift?.salidaLocation]){
+        for(const choice of (shift?.active?[shift.entrada&&shift.entradaLocation,shift.salida&&shift.salidaLocation]:[])){
           if(choice?.type==='meeting'&&!availablePoints.has(choice.meetingPointId))
             return alert('El empleado '+user.name+' tiene asignado un punto intermedio que ya no existe el '+day.name+'.');
         }
-        if(shift?.active&&(!/^([01]\d|2[0-3]):[0-5]\d$/.test(shift.entrada||'')||
-          !/^([01]\d|2[0-3]):[0-5]\d$/.test(shift.salida||''))){
+        if(!validWeeklyShift(shift)){
           return alert('Corrige horarios de '+user.name+' el '+day.name+'.');
         }
       }
     }
-    const oldLocations=(company.locations||[]).filter(loc=>loc.assignedTo!=='General'&&loc.assignedTo);
-    const newHomes=employees.filter(u=>u.address&&validCoords(u)).map(u=>({
-      alias:'Casa · '+u.name,assignedTo:u.name,address:u.address,
-      lat:Number(u.lat),lon:Number(u.lon??u.lng)
-    }));
-    const extras=oldLocations.filter(loc=>!String(loc.alias||'').startsWith('Casa · ')&&
-      employees.some(u=>norm(u.name)===norm(loc.assignedTo)));
-    const payload={...company,id:undefined,type:'Empresa',name,users:employees.map(u=>({
-      ...u,weeklySchedule:normalizeWeeklySchedule(u.weeklySchedule)
-    })),meetingPoints:meetingPoints.map(point=>({...point,alias:String(point.alias).trim(),address:String(point.address).trim()})),locations:[...companySites.map(loc=>({...loc,assignedTo:'General'})),...newHomes,...extras],
-      updatedAt:new Date().toISOString()};
+    // Do not generate duplicate home locations as a side effect of saving shifts.
+    // Retain existing locations exactly unless the operator edited the catalog.
+    const payload={...company,type:'Empresa',name,users:employees,meetingPoints,locations:company.locations||[]};
     delete payload.id;
-    setBusy(true);
+    savingRef.current=true;setBusy(true);setFeedback('Guardando en el servidor…');
     try{
-      if(companyId)await updateDoc(doc(db,'clientes',companyId),payload);
-      else await addDoc(collection(db,'clientes'),{...payload,created:new Date().toISOString()});
-      alert('Empresa, sedes y turnos guardados. Ya puedes planificar sus cuadrillas.');
-      onClose();
+      let saved;
+      if(companyId)saved=await saveCompanyChanges(companyId,baseline.current,payload);
+      else {
+        const created=await addDoc(collection(db,'clientes'),{...payload,created:new Date().toISOString()});
+        saved={...payload,id:created.id};setCompanyId(created.id);
+      }
+      baseline.current=clone(saved);setCompany(clone(saved));setRemoteChanged(false);setRemoteNames([]);
+      setFeedback('✓ Cambios guardados y confirmados. Puedes continuar en esta pantalla.');
     }catch(error){console.error('No se guardó el catálogo corporativo',error);
-      alert('No fue posible guardar la empresa: '+error.message);
-    }finally{setBusy(false);}
+      setFeedback('No se guardó: '+error.message+' Tu borrador permanece en pantalla.');setRemoteChanged(Boolean(companyId));
+    }finally{savingRef.current=false;setBusy(false);}
   };
   const exported=()=>{
     const rows=employees.flatMap(u=>WEEK_DAYS.map(d=>{
-      const shift=normalizeWeeklySchedule(u.weeklySchedule)[d.key];
+      const shift=employeeWeeklySchedule(u)[d.key];
       return {'Empleado':u.name,'Domicilio':u.address,'Día':d.name,'Trabaja':shift.active?'Sí':'No',
-        'Entrada':shift.active?shift.entrada:'','Lugar entrada':shift.active?pointAlias(shift.entradaLocation):'',
-        'Salida':shift.active?shift.salida:'','Lugar salida':shift.active?pointAlias(shift.salidaLocation):''};
+        'Entrada':shift.active?shift.entrada:'','Lugar entrada':shift.active&&shift.entrada?pointAlias(shift.entradaLocation):'',
+        'Salida':shift.active?shift.salida:'','Lugar salida':shift.active&&shift.salida?pointAlias(shift.salidaLocation):''};
     }));
     import('xlsx').then(XLSX=>{
       const workbook=XLSX.utils.book_new();
@@ -209,12 +240,12 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
             {expanded?<Minimize2 size={18}/>:<Maximize2 size={18}/>}
             <span className="hidden sm:inline">{expanded?'Restaurar':'Ampliar pantalla'}</span>
           </button>
-          <button type="button" onClick={guardedClose} aria-label="Cerrar" className="p-3 bg-white/10 rounded-xl hover:bg-white/20"><X/></button>
+          <button type="button" onClick={guardedClose} disabled={busy} aria-label="Cerrar" className="p-3 bg-white/10 rounded-xl hover:bg-white/20"><X/></button>
         </div>
       </header>
       <div className={'px-5 sm:px-7 bg-white border-b flex flex-col lg:flex-row items-start lg:items-center gap-3 shrink-0 '+(expanded?'py-2':'py-3')}>
         <label className="flex-1 text-xs font-bold text-slate-600 w-full lg:max-w-lg">Empresa
-          <select value={companyId} onChange={e=>selectCompany(e.target.value)}
+          <select disabled={busy} value={companyId} onChange={e=>selectCompany(e.target.value)}
             className="block mt-1 w-full px-3 py-2.5 border border-slate-200 bg-white text-sm rounded-lg font-semibold text-slate-800">
             <option value="">+ Registrar una nueva empresa</option>
             {companies.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}
@@ -225,7 +256,8 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
           <button type="button" onClick={()=>setTab('empleados')} className={'px-4 py-2.5 rounded-lg text-xs font-black flex items-center gap-2 '+(tab==='empleados'?'bg-slate-800 text-white':'text-slate-600')}><Users size={16}/> Empleados y turnos ({employees.length})</button>
         </div>
       </div>
-      <main className={'flex-1 min-h-0 '+(expanded&&tab==='empleados'
+      <div className="shrink-0 px-5 py-2 border-b bg-white text-sm flex flex-wrap items-center gap-2" role="status"><span className={dirty?'text-amber-700 font-bold':'text-emerald-700'}>{busy?'Guardando…':dirty?'Cambios locales sin guardar':'Sin cambios pendientes'}</span><span>{feedback}</span><span className={liveStatus==='live'?'text-emerald-700':'text-amber-700'}>{liveStatus==='live'?'Servidor conectado':liveStatus==='cache'?'Sin confirmación del servidor (caché)':liveStatus==='error'?'Error de sincronización':'Conectando…'}</span>{remoteChanged&&<span className="text-amber-800">Cambios de otro operador guardados{remoteNames.length?': '+remoteNames.slice(0,8).join(', '):''}. Al guardar se combinarán registros distintos; si coinciden, no se sobrescribirán.</span>}{remoteChanged&&<button type="button" onClick={reloadFromServer} disabled={busy} className="underline font-bold">Ver versión guardada</button>}</div>
+      <main inert={busy?true:undefined} className={'flex-1 min-h-0 '+(expanded&&tab==='empleados'
         ?'overflow-hidden p-3 sm:p-4 flex flex-col'
         :'overflow-auto p-4 sm:p-7')}>
         {tab==='empresa'?<div className="max-w-5xl mx-auto space-y-5">
@@ -290,14 +322,14 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
         </div>:<div className={expanded?'flex-1 min-h-0 flex flex-col gap-3':'space-y-4'}>
           <div className={'bg-white border rounded-2xl flex flex-wrap justify-between gap-3 items-center '+(expanded?'p-2.5 sm:p-3':'p-4 sm:p-5')}>
             <div><h3 className="font-black text-slate-900">Plantilla maestra de empleados</h3>
-              {!expanded&&<p className="text-sm text-slate-500 mt-1">Marca los días que trabaja cada persona y define entrada y salida. No es necesario volver a cargar una hoja semanal.</p>}</div>
+              {!expanded&&<p className="text-sm text-slate-500 mt-1">Marca los días con servicio; puedes registrar solo entrada, solo salida o ambas. No es necesario volver a cargar una hoja semanal.</p>}</div>
             <div className="flex gap-2 flex-wrap">
               <button type="button" onClick={exported} disabled={!employees.length} className="border rounded-xl bg-white px-3 py-2.5 text-xs font-black text-slate-700 flex gap-2 items-center"><FileSpreadsheet size={16}/> Exportar Excel</button>
               <button type="button" onClick={()=>{setPage(Math.floor(employees.length/PAGE_SIZE));setSearch('');setCompany(prev=>({...prev,users:[...(prev.users||[]),blankEmployee()]}));}} className="bg-orange-500 text-white rounded-xl px-4 py-3 text-xs font-black flex gap-2 items-center"><Plus size={16}/> Agregar empleado</button>
             </div>
           </div>
           {showHelp&&!expanded&&<div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 flex gap-3 justify-between">
-            <span><b>Uso rápido:</b> marca cada día laboral, define hora de entrada/salida y elige el lugar para cada trayecto: <b>Casa</b> o un punto intermedio guardado en Empresa y sedes. El domicilio personal no se modifica. Sin día marcado no se generan viajes.</span>
+            <span><b>Uso rápido:</b> marca cada día laboral, define las horas necesarias (deja vacía la que no utiliza) y elige el lugar para cada trayecto: <b>Casa</b> o un punto intermedio guardado en Empresa y sedes. El domicilio personal no se modifica. Sin día marcado no se generan viajes.</span>
             <button type="button" onClick={()=>setShowHelp(false)}><X size={14}/></button></div>}
           {!expanded&&<div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap gap-2 justify-between items-center">
             <p className="text-xs text-slate-600"><b>{meetingPoints.length} puntos intermedios</b> registrados. Cada empleado puede tener un lugar diferente para entrada y salida, cualquier día.</p>
@@ -309,12 +341,12 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
           <div className={expanded
             ?'flex-1 min-h-0 overflow-auto rounded-2xl border border-slate-200 bg-white shadow-sm'
             :'overflow-x-auto overflow-y-auto max-h-[58vh] rounded-2xl border border-slate-200 bg-white shadow-sm'}>
-            <table className="text-xs border-collapse w-full min-w-[2250px]">
+            <table className="text-xs border-collapse w-full min-w-[2850px]">
               <thead className="sticky top-0 z-20 bg-[#0d2336] text-white">
                 <tr><th className="sticky left-0 z-30 bg-[#0d2336] p-3 text-left min-w-[170px] border-r border-white/10">Empleado</th>
                   <th className="p-3 min-w-[235px] text-left">Domicilio</th>
                   <th className="p-3 text-left min-w-[125px]">Teléfono</th>
-                  {WEEK_DAYS.map(day=><th key={day.key} className="text-center p-3 border-l border-white/10 min-w-[240px]">{day.name}</th>)}
+                  {WEEK_DAYS.map(day=><th key={day.key} className="text-center p-3 border-l border-white/10 min-w-[320px]">{day.name}</th>)}
                   <th className="w-12 p-2"> </th></tr>
               </thead>
               <tbody>
@@ -322,30 +354,31 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
                 .map(({user,index})=><tr key={index} className={index%2?'bg-slate-50':'bg-white'}>
                   <td className="sticky left-0 z-10 bg-inherit p-2 border-r border-b border-slate-200">
                     <input aria-label={'Nombre empleado '+(index+1)} value={user.name||''} onChange={e=>editUser(index,{name:e.target.value})}
-                      className="p-2 rounded-lg border w-full bg-white font-semibold" placeholder="Nombre completo"/></td>
+                      className="p-2 rounded-lg border w-full bg-white font-semibold" placeholder="Nombre completo"/><p className="text-[11px] text-slate-500 mt-1">Base: {user.entrada||'—'} / {user.salida||'—'}</p></td>
                   <td className="border-b p-2 align-top">
                     <button type="button" onClick={()=>setAddressIndex(index)} className={'w-full text-left border rounded-lg px-3 py-2 min-h-10 '+(validCoords(user)?'bg-emerald-50 text-emerald-800 border-emerald-200':'bg-amber-50 text-amber-800 border-amber-200')}>
                       {user.address||'Seleccionar domicilio'} <MapPin className="inline w-3 h-3 ml-1"/></button></td>
                   <td className="border-b p-2"><input value={user.phone||''} onChange={e=>editUser(index,{phone:e.target.value})} className="p-2 rounded-lg border w-full bg-white" placeholder="Opcional"/></td>
                   {WEEK_DAYS.map(day=>{
-                    const shift=normalizeWeeklySchedule(user.weeklySchedule)[day.key];
+                    const shift=employeeWeeklySchedule(user)[day.key];
                     return <td key={day.key} className="border-b border-l p-2">
                       <div className={dayStyle}>
                         <label className="flex gap-2 items-center justify-center text-[11px] font-bold">
                           <input type="checkbox" checked={shift.active} onChange={e=>editShift(index,day.key,'active',e.target.checked)}/>
-                          {shift.active?'Trabaja':'Descansa'}</label>
-                        <div className="grid grid-cols-2 gap-1 mt-2">
-                          <label className="text-[9px] text-slate-500">Entrada
+                          {shift.active?'Con servicio':'Sin servicio'}</label>
+                        {shift.active&&<p className="text-[11px] text-slate-600 mt-1">Deja vacía la hora del trayecto que no utiliza.</p>}
+                        <div className="grid grid-cols-2 gap-2 mt-2">
+                          <label className="text-xs text-slate-600 font-semibold">Entrada
                             <input aria-label={day.name+' entrada de '+user.name} type="time" disabled={!shift.active} value={shift.entrada}
-                              onChange={e=>editShift(index,day.key,'entrada',e.target.value)} className="w-full rounded border text-[10px] p-1 bg-white disabled:opacity-40"/></label>
-                          <label className="text-[9px] text-slate-500">Salida
+                              onChange={e=>editShift(index,day.key,'entrada',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/><button type="button" disabled={!shift.active||!shift.entrada} onClick={()=>editShift(index,day.key,'entrada','')} className="mt-1 text-xs underline disabled:opacity-40">Sin entrada</button></label>
+                          <label className="text-xs text-slate-600 font-semibold">Salida
                             <input aria-label={day.name+' salida de '+user.name} type="time" disabled={!shift.active} value={shift.salida}
-                              onChange={e=>editShift(index,day.key,'salida',e.target.value)} className="w-full rounded border text-[10px] p-1 bg-white disabled:opacity-40"/></label>
+                              onChange={e=>editShift(index,day.key,'salida',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/><button type="button" disabled={!shift.active||!shift.salida} onClick={()=>editShift(index,day.key,'salida','')} className="mt-1 text-xs underline disabled:opacity-40">Sin salida</button></label>
                         </div>
                         <div className="mt-2 space-y-1.5 border-t border-slate-200 pt-2">
                           <label className="block text-[10px] text-slate-600 font-semibold">Entrada: recoger en
                             <select aria-label={day.name+' lugar de entrada de '+user.name}
-                              disabled={!shift.active} value={pointSelectValue(shift.entradaLocation)}
+                              disabled={!shift.active||!shift.entrada} value={pointSelectValue(shift.entradaLocation)}
                               onChange={e=>shiftPoint(index,day.key,'entradaLocation',e.target.value)}
                               className="block mt-0.5 w-full bg-white border rounded-md px-1.5 py-1.5 text-[11px] disabled:opacity-40">
                               <option value="home">Casa (domicilio)</option>
@@ -356,7 +389,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
                           </label>
                           <label className="block text-[10px] text-slate-600 font-semibold">Salida: dejar en
                             <select aria-label={day.name+' lugar de salida de '+user.name}
-                              disabled={!shift.active} value={pointSelectValue(shift.salidaLocation)}
+                              disabled={!shift.active||!shift.salida} value={pointSelectValue(shift.salidaLocation)}
                               onChange={e=>shiftPoint(index,day.key,'salidaLocation',e.target.value)}
                               className="block mt-0.5 w-full bg-white border rounded-md px-1.5 py-1.5 text-[11px] disabled:opacity-40">
                               <option value="home">Casa (domicilio)</option>
@@ -394,7 +427,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
             <h3 className="font-black text-xl text-slate-800">{employees[addressIndex]?.name||'Nuevo empleado'}</h3></div>
             <button type="button" onClick={()=>setAddressIndex(null)} className="p-2 bg-slate-100 rounded-lg"><X size={18}/></button></div>
           <p className="text-xs text-slate-500">Escribe la dirección y selecciona una sugerencia de Google Maps. No se aceptarán coordenadas inventadas para planificar rutas.</p>
-          <PlaceInput value={employees[addressIndex].address||''} onText={address=>editUser(addressIndex,{address,lat:null,lon:null,lng:null})}
+          <PlaceInput value={employees[addressIndex].address||''} onText={address=>editUser(addressIndex,{address,lat:null,lon:null,lng:null,homeSource:'profile'})}
             onChoose={loc=>editHome(addressIndex,loc)}/>
           <p className={'text-xs '+(validCoords(employees[addressIndex])?'text-green-700':'text-amber-700')}>
             {validCoords(employees[addressIndex])?'✓ Domicilio validado':'Ubicación pendiente de validar'}</p>

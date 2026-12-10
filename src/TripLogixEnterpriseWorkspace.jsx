@@ -1,7 +1,7 @@
 import React, {useRef,useState,useEffect} from 'react';
 import {Autocomplete} from '@react-google-maps/api';
 import {addDoc,collection} from 'firebase/firestore';
-import {saveCompanyChanges} from './triplogixCompanyTransaction.js';
+import {saveCompanyChanges,readCompanyFromServer} from './triplogixCompanyTransaction.js';
 import {companyIsDirty,changedEmployeeNames} from './triplogixCompanyMerge.js';
 import {Building2,CalendarDays,Check,ChevronLeft,FileSpreadsheet,MapPin,Maximize2,Minimize2,Plus,Save,Trash2,Users,X} from 'lucide-react';
 import {db} from './firebase';
@@ -31,12 +31,13 @@ function PlaceInput({value,onText,onChoose,placeholder}){
 }
 const dayStyle='border rounded-lg p-2 bg-slate-50 border-slate-200';
 
-export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,onClose}){
+export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,onClose,liveStatus='loading'}){
   const [companyId,setCompanyId]=useState(initial?.id||'');
   const [company,setCompany]=useState(()=>initial?clone(initial):blankCompany());
   const [tab,setTab]=useState('empresa');
   const baseline=useRef(initial?clone(initial):blankCompany());
   const savingRef=useRef(false);
+  const lastSeenSnapshot=useRef(initial);
   const [feedback,setFeedback]=useState('');
   const [remoteNames,setRemoteNames]=useState([]);
   const [remoteChanged,setRemoteChanged]=useState(false);
@@ -53,7 +54,9 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
   const liveCompany=companies.find(c=>c.id===companyId);
   const dirty=companyIsDirty(baseline.current,company);
   useEffect(()=>{
-    if(!companyId||!liveCompany||savingRef.current)return;
+    if(!companyId||!liveCompany||liveStatus!=='live'||lastSeenSnapshot.current===liveCompany)return;
+    lastSeenSnapshot.current=liveCompany;
+    if(savingRef.current)return;
     const changed=companyIsDirty(baseline.current,liveCompany);
     if(!changed)return;
     const names=changedEmployeeNames(baseline.current.users,liveCompany.users);
@@ -62,12 +65,18 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
       baseline.current=clone(liveCompany);setCompany(clone(liveCompany));setRemoteChanged(false);
       setFeedback('Programación actualizada desde el servidor.');
     }
-  },[liveCompany,companyId,dirty,addressIndex]);
-  const reloadFromServer=()=>{
-    if(!liveCompany||savingRef.current)return;
-    if(dirty&&!window.confirm('¿Descartar tus cambios locales y cargar la versión guardada por el otro operador?'))return;
-    baseline.current=clone(liveCompany);setCompany(clone(liveCompany));setRemoteChanged(false);setRemoteNames([]);setAddressIndex(null);
-    setFeedback('Versión guardada cargada.');
+  },[liveCompany,companyId,liveStatus,dirty,addressIndex]);
+  const reloadFromServer=async()=>{
+    if(!companyId||savingRef.current)return;
+    if(dirty&&!window.confirm('¿Descartar tus cambios locales y cargar la versión guardada? Puedes exportar tu plantilla antes de descartarla.'))return;
+    savingRef.current=true;setBusy(true);
+    try{
+      const saved=await readCompanyFromServer(companyId);
+      lastSeenSnapshot.current=liveCompany;
+      baseline.current=clone(saved);setCompany(clone(saved));setRemoteChanged(false);setRemoteNames([]);setAddressIndex(null);
+      setFeedback('Versión guardada cargada desde el servidor.');
+    }catch(error){setFeedback('No se pudo consultar el servidor. Tu borrador se conserva: '+error.message);}
+    finally{savingRef.current=false;setBusy(false);}
   };
   const visibleEmployees=employees.map((user,index)=>({user,index}))
     .filter(({user})=>norm(user.name).includes(norm(search)));
@@ -96,7 +105,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
     setPage(0);
     setSearch('');
     setCompanyId(id);
-    const next=found?clone(found):blankCompany();baseline.current=clone(next);setCompany(next);setRemoteNames([]);setRemoteChanged(false);setFeedback('');
+    const next=found?clone(found):blankCompany();lastSeenSnapshot.current=found;baseline.current=clone(next);setCompany(next);setRemoteNames([]);setRemoteChanged(false);setFeedback('');
     setAddressIndex(null);setTab('empresa');
   };
   const editSite=(index,changes)=>setCompany(prev=>{
@@ -173,7 +182,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
       names.add(person);
       for(const day of WEEK_DAYS){
         const shift=user.weeklySchedule?.[day.key];
-        for(const choice of [shift?.entradaLocation,shift?.salidaLocation]){
+        for(const choice of (shift?.active?[shift.entrada&&shift.entradaLocation,shift.salida&&shift.salidaLocation]:[])){
           if(choice?.type==='meeting'&&!availablePoints.has(choice.meetingPointId))
             return alert('El empleado '+user.name+' tiene asignado un punto intermedio que ya no existe el '+day.name+'.');
         }
@@ -197,15 +206,15 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
       baseline.current=clone(saved);setCompany(clone(saved));setRemoteChanged(false);setRemoteNames([]);
       setFeedback('✓ Cambios guardados y confirmados. Puedes continuar en esta pantalla.');
     }catch(error){console.error('No se guardó el catálogo corporativo',error);
-      setFeedback('No se guardó: '+error.message+' Tu borrador permanece en pantalla.');
+      setFeedback('No se guardó: '+error.message+' Tu borrador permanece en pantalla.');setRemoteChanged(Boolean(companyId));
     }finally{savingRef.current=false;setBusy(false);}
   };
   const exported=()=>{
     const rows=employees.flatMap(u=>WEEK_DAYS.map(d=>{
       const shift=employeeWeeklySchedule(u)[d.key];
       return {'Empleado':u.name,'Domicilio':u.address,'Día':d.name,'Trabaja':shift.active?'Sí':'No',
-        'Entrada':shift.active?shift.entrada:'','Lugar entrada':shift.active?pointAlias(shift.entradaLocation):'',
-        'Salida':shift.active?shift.salida:'','Lugar salida':shift.active?pointAlias(shift.salidaLocation):''};
+        'Entrada':shift.active?shift.entrada:'','Lugar entrada':shift.active&&shift.entrada?pointAlias(shift.entradaLocation):'',
+        'Salida':shift.active?shift.salida:'','Lugar salida':shift.active&&shift.salida?pointAlias(shift.salidaLocation):''};
     }));
     import('xlsx').then(XLSX=>{
       const workbook=XLSX.utils.book_new();
@@ -247,7 +256,7 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
           <button type="button" onClick={()=>setTab('empleados')} className={'px-4 py-2.5 rounded-lg text-xs font-black flex items-center gap-2 '+(tab==='empleados'?'bg-slate-800 text-white':'text-slate-600')}><Users size={16}/> Empleados y turnos ({employees.length})</button>
         </div>
       </div>
-      <div className="shrink-0 px-5 py-2 border-b bg-white text-sm flex flex-wrap items-center gap-2" role="status"><span className={dirty?'text-amber-700 font-bold':'text-emerald-700'}>{busy?'Guardando…':dirty?'Cambios locales sin guardar':'Sin cambios pendientes'}</span><span>{feedback}</span>{remoteChanged&&<span className="text-amber-800">Cambios de otro operador guardados{remoteNames.length?': '+remoteNames.slice(0,8).join(', '):''}. Al guardar se combinarán registros distintos; si coinciden, no se sobrescribirán.</span>}{remoteChanged&&<button type="button" onClick={reloadFromServer} disabled={busy} className="underline font-bold">Ver versión guardada</button>}</div>
+      <div className="shrink-0 px-5 py-2 border-b bg-white text-sm flex flex-wrap items-center gap-2" role="status"><span className={dirty?'text-amber-700 font-bold':'text-emerald-700'}>{busy?'Guardando…':dirty?'Cambios locales sin guardar':'Sin cambios pendientes'}</span><span>{feedback}</span><span className={liveStatus==='live'?'text-emerald-700':'text-amber-700'}>{liveStatus==='live'?'Servidor conectado':liveStatus==='cache'?'Sin confirmación del servidor (caché)':liveStatus==='error'?'Error de sincronización':'Conectando…'}</span>{remoteChanged&&<span className="text-amber-800">Cambios de otro operador guardados{remoteNames.length?': '+remoteNames.slice(0,8).join(', '):''}. Al guardar se combinarán registros distintos; si coinciden, no se sobrescribirán.</span>}{remoteChanged&&<button type="button" onClick={reloadFromServer} disabled={busy} className="underline font-bold">Ver versión guardada</button>}</div>
       <main inert={busy?true:undefined} className={'flex-1 min-h-0 '+(expanded&&tab==='empleados'
         ?'overflow-hidden p-3 sm:p-4 flex flex-col'
         :'overflow-auto p-4 sm:p-7')}>
@@ -361,10 +370,10 @@ export default function TripLogixEnterpriseWorkspace({clients=[],initial=null,on
                         <div className="grid grid-cols-2 gap-2 mt-2">
                           <label className="text-xs text-slate-600 font-semibold">Entrada
                             <input aria-label={day.name+' entrada de '+user.name} type="time" disabled={!shift.active} value={shift.entrada}
-                              onChange={e=>editShift(index,day.key,'entrada',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/></label>
+                              onChange={e=>editShift(index,day.key,'entrada',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/><button type="button" disabled={!shift.active||!shift.entrada} onClick={()=>editShift(index,day.key,'entrada','')} className="mt-1 text-xs underline disabled:opacity-40">Sin entrada</button></label>
                           <label className="text-xs text-slate-600 font-semibold">Salida
                             <input aria-label={day.name+' salida de '+user.name} type="time" disabled={!shift.active} value={shift.salida}
-                              onChange={e=>editShift(index,day.key,'salida',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/></label>
+                              onChange={e=>editShift(index,day.key,'salida',e.target.value)} className="w-full min-w-[120px] rounded border text-sm p-2 bg-white disabled:opacity-40"/><button type="button" disabled={!shift.active||!shift.salida} onClick={()=>editShift(index,day.key,'salida','')} className="mt-1 text-xs underline disabled:opacity-40">Sin salida</button></label>
                         </div>
                         <div className="mt-2 space-y-1.5 border-t border-slate-200 pt-2">
                           <label className="block text-[10px] text-slate-600 font-semibold">Entrada: recoger en

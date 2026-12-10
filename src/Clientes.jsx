@@ -9,7 +9,7 @@ import { collection, addDoc, onSnapshot, deleteDoc, doc } from 'firebase/firesto
 import { useJsApiLoader, Autocomplete } from '@react-google-maps/api';
 import * as XLSX from 'xlsx';
 import TripLogixEnterpriseWorkspace from './TripLogixEnterpriseWorkspace.jsx';
-import {saveCompanyChanges} from './triplogixCompanyTransaction.js';
+import {saveCompanyChanges,readCompanyFromServer} from './triplogixCompanyTransaction.js';
 import {companyIsDirty} from './triplogixCompanyMerge.js';
 
 // === CLAVE DE API ===
@@ -125,6 +125,7 @@ export default function Clientes() {
   
   // Lista de Clientes
   const [clients, setClients] = useState([]);
+  const [clientsSync,setClientsSync]=useState('loading');
   const [filterType, setFilterType] = useState('Todos'); 
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -160,8 +161,10 @@ export default function Clientes() {
   // === 1. LEER CLIENTES ===
   useEffect(() => {
     const unsubscribe = onSnapshot(
-      collection(db, 'clientes'),
+      collection(db, 'clientes'),{includeMetadataChanges:true},
       snapshot => {
+        if(snapshot.metadata.hasPendingWrites){setClientsSync('cache');return;}
+        setClientsSync(snapshot.metadata.fromCache?'cache':'live');
         const docs = snapshot.docs
           .map(clientDoc => {
               const data = clientDoc.data();
@@ -172,13 +175,31 @@ export default function Clientes() {
         setLoading(false);
       },
       error => {
-        console.error('No se pudieron cargar los clientes:', error);
+        setClientsSync('error');console.error('No se pudieron cargar los clientes:', error);
         setLoading(false);
       }
     );
     return () => unsubscribe();
   }, []);
 
+  // Refresh only untouched classic forms. Never replace an operator's open draft.
+  useEffect(()=>{
+    if(!showModal||!editingId||savingClientRef.current||clientsSync!=='live'||editingUserIndex!==null||editingLocationIndex!==null||tempUser.name||tempUser.phone||tempUser.email||tempUser.entrada||tempUser.salida||tempLoc.alias||tempLoc.address)return;
+    const remote=clients.find(x=>x.id===editingId);
+    if(remote&&!companyIsDirty(editBaseline.current,newClient)&&companyIsDirty(editBaseline.current,remote)){
+      editBaseline.current=remote;
+      setNewClient({...remote,users:sortUsersAZ(remote.users||[]),locations:remote.locations||[]});
+      setClientFeedback('Programación actualizada desde el servidor.');
+    }
+  },[clients,clientsSync,editingId,showModal]);
+  const reloadClassic=async()=>{
+    if(!editingId||savingClientRef.current)return;
+    if(!window.confirm('¿Cargar la versión guardada por otros operadores y descartar tus ediciones locales?'))return;
+    savingClientRef.current=true;setSavingClient(true);
+    try{const latest=await readCompanyFromServer(editingId);handleEdit(latest);setClientFeedback('Versión guardada cargada desde el servidor.');}
+    catch(error){setClientFeedback('No se pudo consultar el servidor: '+error.message);}
+    finally{savingClientRef.current=false;setSavingClient(false);}
+  };
   // === 2. GUARDAR (CREAR O EDITAR) ===
   const handleSaveClient = async () => {
       if(!newClient.name) return alert("El nombre es obligatorio");
@@ -213,14 +234,10 @@ export default function Clientes() {
   const handleEdit = (client) => {
       editBaseline.current=client;setClientFeedback('');setUserSearch('');
       setEditingId(client.id);
-      setNewClient({
-          name: client.name,
-          type: client.type,
-          phone: client.phone || '',
-          email: client.email || '',
-          users: sortUsersAZ(client.users || []),
-          locations: client.locations || []
-      });
+      setNewClient({...client,users:sortUsersAZ(client.users||[]),locations:client.locations||[]});
+      setEditingUserIndex(null);setEditingLocationIndex(null);
+      setTempUser({name:'',phone:'',email:'',role:'Encargado',entrada:'',salida:'',whatsappOptIn:false});
+      setTempLoc({alias:'',address:'',lat:null,lon:null,assignedTo:'General'});
       setShowModal(true);
   };
 
@@ -650,14 +667,14 @@ export default function Clientes() {
       </div>
       )}
 
-      {enterpriseWorkspaceOpen && <TripLogixEnterpriseWorkspace clients={clients} initial={enterpriseWorkspaceInitial} onClose={() => {setEnterpriseWorkspaceOpen(false);setEnterpriseWorkspaceInitial(null);}} />}
+      {enterpriseWorkspaceOpen && <TripLogixEnterpriseWorkspace clients={clients} liveStatus={clientsSync} initial={enterpriseWorkspaceInitial} onClose={() => {setEnterpriseWorkspaceOpen(false);setEnterpriseWorkspaceInitial(null);}} />}
 
       {/* MODAL */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
             <div className="bg-white w-full max-w-5xl h-[100dvh] sm:h-[85vh] rounded-none sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
-                    <div><h3 className="font-bold text-slate-800">{editingId ? 'Editar Cliente' : 'Alta de Cliente'}</h3>{editingId&&clients.some(c=>c.id===editingId&&companyIsDirty(editBaseline.current,c))&&<p role="status" className="text-xs text-amber-700">Otro operador guardó cambios. El guardado combinará registros distintos y avisará si hay conflicto.</p>}</div>
+                    <div><h3 className="font-bold text-slate-800">{editingId ? 'Editar Cliente' : 'Alta de Cliente'}</h3>{editingId&&clients.some(c=>c.id===editingId&&companyIsDirty(editBaseline.current,c))&&<p role="status" className="text-xs text-amber-700">Otro operador guardó cambios. El guardado combinará registros distintos y avisará si hay conflicto. <button type="button" disabled={savingClient} onClick={reloadClassic} className="underline font-bold">Ver versión guardada</button></p>}</div>
                     <button disabled={savingClient} onClick={() => setShowModal(false)}><X className="w-5 h-5 text-slate-400 hover:text-red-500"/></button>
                 </div>
                 
@@ -702,7 +719,8 @@ export default function Clientes() {
                                             <input type="time" className="text-base min-w-[125px] p-3 rounded border w-full outline-none focus:border-blue-500" value={tempUser.salida} onChange={e => setTempUser({...tempUser, salida: e.target.value})} />
                                         </div>
 
-                                        <button type="button" onClick={addUser} disabled={savingClient} className="bg-slate-800 text-white text-sm p-3 rounded font-bold hover:bg-slate-700 transition md:col-span-6 disabled:opacity-50">{editingUserIndex !== null ? 'Actualizar' : 'Agregar'}</button>
+                                        <button type="button" onClick={addUser} disabled={savingClient} className="bg-slate-800 text-white text-sm p-3 rounded font-bold hover:bg-slate-700 transition md:col-span-6 disabled:opacity-50">{savingClient?'Guardando…':editingUserIndex !== null ? 'Actualizar usuario' : 'Agregar usuario'}</button>
+                                        {editingUserIndex!==null&&clientFeedback.startsWith('No se guardó')&&<p role="alert" className="md:col-span-6 text-sm text-red-700">{clientFeedback} <button type="button" onClick={reloadClassic} className="underline font-bold">Ver versión guardada</button></p>}
                                          <label className="md:col-span-6 flex gap-2 items-center text-[11px] text-slate-700 font-bold"><input type="checkbox" checked={tempUser.whatsappOptIn === true} onChange={e => setTempUser({...tempUser,whatsappOptIn:e.target.checked})} /> Confirmo que este pasajero autorizó expresamente recibir avisos de TRIPLOGIX por WhatsApp en su teléfono.</label>
                                     </div>
                                     </div>

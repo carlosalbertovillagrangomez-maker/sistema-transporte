@@ -41,6 +41,21 @@ export function mergeCompany(base,local,remote){
     const merged=mergeEmployees(base.users||[],local.users||[],remote.users||[]);
     if(!sameValue(merged,remote.users||[]))patch.users=merged;
   }
+  // Prevent a concurrent deletion of a point still referenced by a newly saved active shift.
+  const missingPoints=company=>{
+    const ids=new Set((company.meetingPoints||[]).map(p=>p.id));
+    const missing=new Set();
+    for(const user of company.users||[])for(const [day,shift] of Object.entries(user.weeklySchedule||{})){
+      if(!shift?.active)continue;
+      for(const side of ['entrada','salida']){
+        const point=shift[side+'Location'];
+        if(shift[side]&&point?.type==='meeting'&&!ids.has(point.meetingPointId))missing.add(JSON.stringify([employeeKey(user),day,side,point.meetingPointId]));
+      }
+    }
+    return missing;
+  };
+  const existing=missingPoints(remote);
+  if([...missingPoints({...remote,...patch})].some(k=>!existing.has(k)))throw new Error('Un punto intermedio cambió durante la edición. Revisa los lugares del trayecto antes de guardar.');
   return patch;
 }
 export function changedEmployeeNames(base,remote){
@@ -50,6 +65,7 @@ export function changedEmployeeNames(base,remote){
 }
 export function companyIsDirty(base,local){
   if(!base)return true;
-  return ['name','type','phone','email','locations','meetingPoints','users'].some(k=>
-    !sameValue(base[k]??(['locations','meetingPoints','users'].includes(k)?[]:''),local[k]??(['locations','meetingPoints','users'].includes(k)?[]:'')));
+  const sorted=users=>[...(users||[])].sort((a,b)=>employeeKey(a).localeCompare(employeeKey(b)));
+  return !sameValue(sorted(base.users),sorted(local.users))||['name','type','phone','email','locations','meetingPoints'].some(k=>
+    !sameValue(base[k]??(['locations','meetingPoints'].includes(k)?[]:''),local[k]??(['locations','meetingPoints'].includes(k)?[]:'')));
 }

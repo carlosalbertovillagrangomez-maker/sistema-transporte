@@ -46,3 +46,10 @@ test('remote change detection and dirty comparison',()=>{
  assert.deepEqual(changedEmployeeNames([a,b],[{...a,entrada:'06:00'},b]),['Persona A']);
  assert.equal(companyIsDirty(base,{...base,updatedAt:'new'}),false);
 });
+
+test('row ordering is not an edit and no new orphaned meeting point is allowed',()=>{
+ assert.equal(companyIsDirty(base,{...base,users:[b,a]}),false);
+ const old={...base,meetingPoints:[{id:'p'}]};
+ const local={...old,users:[{...a,weeklySchedule:{lunes:{active:true,entrada:'07:00',salida:'',entradaLocation:{type:'meeting',meetingPointId:'p'}}}},b]};
+ assert.throws(()=>mergeCompany(old,local,{...old,meetingPoints:[]}),/punto intermedio/i);
+});

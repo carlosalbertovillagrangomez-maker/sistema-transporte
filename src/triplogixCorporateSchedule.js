@@ -26,7 +26,7 @@ export const normalizeShiftLocation = source => {
     : {type:'home',meetingPointId:''};
 };
 export const emptyWeeklySchedule = () => Object.fromEntries(WEEK_DAYS.map(day => [
-  day.key,{active:false,entrada:'',salida:'',
+  day.key,{active:false,entrada:'08:00',salida:'17:00',
     entradaLocation:{type:'home',meetingPointId:''},
     salidaLocation:{type:'home',meetingPointId:''}}
 ]));

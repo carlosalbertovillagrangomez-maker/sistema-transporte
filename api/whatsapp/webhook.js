@@ -9,7 +9,7 @@ export default {async fetch(request){
    const challenge=u.searchParams.get('hub.challenge')||'';
    if(/^\d{1,64}$/.test(challenge))return new Response(challenge,{status:200,headers:{'Content-Type':'text/plain','Cache-Control':'no-store'}});
   }
-  return new Response('Forbidden',{status:403});
+  return new Response('Forbidden',{status:403,headers:{'Cache-Control':'no-store'}});
  }
  if(request.method!=='POST')return new Response('Method not allowed',{status:405});
  if(!c.appSecret)return new Response('Unavailable',{status:503});

@@ -54,7 +54,7 @@ export function buildEvents({event,route,company,driver,now=Date.now(),confirmAr
  const country=norm(r.serviceCountry||r.country||'mx');
  if(!['mx','mexico'].includes(country))return [];
  const pending=['Pendiente','Aceptada'].includes(r.status)&&!r.actualStartTimestamp&&!r.navigationStartedAt;
- const live=r.status==='En Ruta',cancel=r.status==='Cancelado';
+ const live=r.status==='En Ruta'&&Boolean(r.actualStartTimestamp||r.navigationStartedAt),cancel=r.status==='Cancelado';
  const offer=r.ofertaEstado==='Pendiente'&&r.ofertaPara;
  const startFuture=minutesTo(date,start,now);
  const eligibleFuture=Number.isFinite(startFuture)&&startFuture>=0&&startFuture<=30*1440;
@@ -126,7 +126,7 @@ export function mergeStatus(current,event){
  return next;
 }
 export const retryAllowed=(row,now)=>row?.status==='retryable'&&Number(row.attempts)<3&&Number(row.nextRetryAt)<=now;
-export function classifyMeta(http,code){return http===429||[4,17,32,130429,131056,80007].includes(Number(code))?'retryable':'rejected';}
+export function classifyMeta(http,code){if(http>=500)return 'unknown';return http===429||[4,17,32,130429,131056,80007].includes(Number(code))?'retryable':'rejected';}
 export function parseWebhook(body,waba,number){
  if(body?.object!=='whatsapp_business_account')return [];
  const events=[];

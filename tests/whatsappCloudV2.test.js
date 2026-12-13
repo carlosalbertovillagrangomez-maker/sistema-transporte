@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {EVENTS,buildEvents,messageBody,phone,authorized,signatureValid,parseWebhook,mergeStatus,retryAllowed} from '../server/whatsapp/core.js';
-import {claim,sendOne,processWebhook,routeContext,handleRouteEvent} from '../server/whatsapp/service.js';
-import {config} from '../server/whatsapp/store.js';
+import {claim,sendOne,processWebhook,routeContext,handleRouteEvent,runScheduled} from '../server/whatsapp/service.js';
+import {config,authenticate} from '../server/whatsapp/store.js';
+import webhook from '../api/whatsapp/webhook.js';
 const now=Date.parse('2026-12-13T17:00:00Z');
 const p={passengerName:'Prueba',phone:'6140000000',whatsappOptIn:true,pickupTime:'12:00',stopAddress:'Punto ficticio',stopIndex:0,movementType:'pickup'};
 const company={id:'empresa000001',type:'Empresa',name:'Club',users:[{name:'Prueba',phone:p.phone,whatsappOptIn:true}]};
@@ -41,3 +42,44 @@ test('timeout incierto no reenvía y reintento 429 es acotado',async()=>{const s
 test('firma exige bytes exactos y cuenta/número correctos',()=>{const raw=Buffer.from('{"a":1}'),secret='test-secret',sig='sha256='+crypto.createHmac('sha256',secret).update(raw).digest('hex');assert.equal(signatureValid(raw,sig,secret),true);assert.equal(signatureValid(Buffer.from('{"a": 1}'),sig,secret),false);assert.equal(signatureValid(raw,sig,''),false);const b={object:'whatsapp_business_account',entry:[{id:'w',changes:[{field:'messages',value:{metadata:{phone_number_id:'p'},statuses:[{id:'wamid.test',status:'sent',timestamp:'1797181200'}]}}]}]};assert.equal(parseWebhook(b,'w','p').length,1);assert.equal(parseWebhook(b,'other','p').length,0);});
 test('baja firmada persiste y bloquea solicitud posterior',async()=>{const s=memoryStore(),m=msg();await processWebhook(s,[{kind:'optout',phone:m.phone}]);assert.equal(await sendOne(s,{live:true},m,company.id,'a',{now,fetcher:async()=>{throw Error('no call');}}),'optout');});
 test('autorización de empresa real y bloqueo Preview',async()=>{const s=memoryStore();await s.create('rutas',route.id,route);await s.create('clientes',company.id,company);await assert.rejects(routeContext(s,{triplogixRole:'dispatcher',triplogixCompanyIds:['another']},route.id),/fuera/);const claims={sub:'u',triplogixRole:'dispatcher',triplogixCompanyIds:[company.id]};const r=await handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'inspect'},{now});assert.equal(r.eligible,1);await assert.rejects(handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'send'},{now}),/desactivados/);assert.equal(config({VERCEL_ENV:'preview',WHATSAPP_LIVE_ENABLED:'true',WHATSAPP_DATA_SECURITY_VERIFIED:'true',WHATSAPP_LEGACY_RECONCILED:'true'}).live,false);});
+
+test('JWT firmado, claims actuales, expiración y revocación',async()=>{
+ const {privateKey,publicKey}=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
+ const {privateKey:other}=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
+ const sec=Math.floor(now/1000),project='sistema-transporte-dec9d';
+ const payload={sub:'user-test',aud:project,iss:'https://securetoken.google.com/'+project,exp:sec+600,iat:sec-30,auth_time:sec-30,email_verified:true,triplogixRole:'dispatcher',triplogixCompanyIds:[company.id]};
+ const sign=(claims,key=privateKey)=>{const enc=v=>Buffer.from(JSON.stringify(v)).toString('base64url');const input=enc({alg:'RS256',kid:'unit-key'})+'.'+enc(claims);return 'Bearer '+input+'.'+crypto.sign('RSA-SHA256',Buffer.from(input),key).toString('base64url');};
+ const fetcher=async()=>new Response(JSON.stringify({'unit-key':publicKey.export({format:'pem',type:'spki'})}),{status:200});
+ let revoked=false,disabled=false,currentRole='dispatcher',currentCompanies=[company.id];
+ const s={account:async()=>({disabled,validSince:String(revoked?sec:sec-1000),customAttributes:JSON.stringify({triplogixRole:currentRole,triplogixCompanyIds:currentCompanies})})};
+ assert.equal((await authenticate(sign(payload),s,fetcher,now)).sub,'user-test');
+ await assert.rejects(authenticate(sign(payload,other),s,fetcher,now),/Sesión inválida/);
+ await assert.rejects(authenticate(sign({...payload,exp:sec-1}),s,fetcher,now),/Sesión inválida/);
+ await assert.rejects(authenticate(sign({...payload,aud:'other-project'}),s,fetcher,now),/Sesión inválida/);
+ revoked=true;await assert.rejects(authenticate(sign(payload),s,fetcher,now),/Sesión inválida/);revoked=false;
+ disabled=true;await assert.rejects(authenticate(sign(payload),s,fetcher,now),/Sesión inválida/);disabled=false;
+ currentRole='EmpresaMonitor';await assert.rejects(authenticate(sign(payload),s,fetcher,now),/No tienes autorización/);currentRole='dispatcher';
+ currentCompanies=['otro'];assert.deepEqual((await authenticate(sign(payload),s,fetcher,now)).triplogixCompanyIds,[]);
+});
+test('webhook HTTP challenge, bytes firmados y bloqueo de escrituras Preview',async()=>{
+ const keys=['WHATSAPP_WEBHOOK_VERIFY_TOKEN','META_APP_SECRET','VERCEL_ENV','WHATSAPP_WEBHOOK_ENABLED'];
+ const backup=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ try{
+  process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN='fixture-only';process.env.META_APP_SECRET='fixture-app-secret';process.env.VERCEL_ENV='preview';process.env.WHATSAPP_WEBHOOK_ENABLED='true';
+  const url='https://example.invalid/api/whatsapp/webhook';
+  let r=await webhook.fetch(new Request(url+'?hub.mode=subscribe&hub.verify_token=fixture-only&hub.challenge=123456'));
+  assert.equal(r.status,200);assert.equal(await r.text(),'123456');
+  r=await webhook.fetch(new Request(url+'?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=123456'));assert.equal(r.status,403);
+  const raw='{"object":"whatsapp_business_account","entry":[]}';
+  const sig='sha256='+crypto.createHmac('sha256','fixture-app-secret').update(raw).digest('hex');
+  r=await webhook.fetch(new Request(url,{method:'POST',headers:{'x-hub-signature-256':sig},body:raw+' '}));assert.equal(r.status,403);
+  r=await webhook.fetch(new Request(url,{method:'POST',headers:{'x-hub-signature-256':sig},body:raw}));assert.equal(r.status,503);
+ }finally{for(const k of keys){if(backup[k]===undefined)delete process.env[k];else process.env[k]=backup[k];}}
+});
+test('5xx ambiguo no reintenta y automatización está cerrada',async()=>{
+ const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};
+ assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>new Response(JSON.stringify({error:{code:131000}}),{status:500})}),'unknown');
+ assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('must not resend');}}),'duplicate');
+ assert.deepEqual(await runScheduled(s,{live:false},{WHATSAPP_AUTOMATION_ENABLED:'true'},{now}),{status:'disabled',sent:0});
+ assert.deepEqual(await runScheduled(s,{live:true},{},{now}),{status:'disabled',sent:0});
+});

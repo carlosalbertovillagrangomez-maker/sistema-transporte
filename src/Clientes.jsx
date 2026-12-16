@@ -3,12 +3,14 @@ import { Users, Building, MapPin, Plus, Trash2, Save, X, User, Phone, Mail, Layo
 
 // FIREBASE
 import { db } from './firebase';
-import { collection, addDoc, onSnapshot, deleteDoc, doc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, onSnapshot, deleteDoc, doc } from 'firebase/firestore';
 
 // GOOGLE MAPS
 import { useJsApiLoader, Autocomplete } from '@react-google-maps/api';
 import * as XLSX from 'xlsx';
 import TripLogixEnterpriseWorkspace from './TripLogixEnterpriseWorkspace.jsx';
+import {saveCompanyChanges,readCompanyFromServer} from './triplogixCompanyTransaction.js';
+import {companyIsDirty} from './triplogixCompanyMerge.js';
 
 // === CLAVE DE API ===
 const GOOGLE_MAPS_API_KEY = "AIzaSyA-t6YcuPK1PdOoHZJOyOsw6PK0tCDJrn0";
@@ -86,8 +88,8 @@ const parseBulkRow = (row, index) => {
     const phone = normalizePhone(getRowValue(row, ['telefono', 'teléfono', 'whatsapp', 'celular', 'movil', 'móvil']));
     const email = normalizeText(getRowValue(row, ['correo', 'email', 'correo_electronico']));
     const address = normalizeText(getRowValue(row, ['direccion', 'dirección', 'domicilio', 'ubicacion', 'ubicación']));
-    const entrada = normalizeText(getRowValue(row, ['entrada', 'hora_entrada', 'horario_entrada'])) || '08:00';
-    const salida = normalizeText(getRowValue(row, ['salida', 'hora_salida', 'horario_salida'])) || '17:00';
+    const entrada = normalizeText(getRowValue(row, ['entrada', 'hora_entrada', 'horario_entrada']));
+    const salida = normalizeText(getRowValue(row, ['salida', 'hora_salida', 'horario_salida']));
     const role = normalizeText(getRowValue(row, ['rol', 'puesto', 'cargo'])) || 'Usuario';
     const latRaw = getRowValue(row, ['lat', 'latitud']);
     const lonRaw = getRowValue(row, ['lon', 'lng', 'longitud']);
@@ -123,11 +125,17 @@ export default function Clientes() {
   
   // Lista de Clientes
   const [clients, setClients] = useState([]);
+  const [clientsSync,setClientsSync]=useState('loading');
   const [filterType, setFilterType] = useState('Todos'); 
   const [searchTerm, setSearchTerm] = useState('');
 
   // Estado para Edición
   const [editingId, setEditingId] = useState(null);
+  const editBaseline=useRef(null);
+  const savingClientRef=useRef(false);
+  const [savingClient,setSavingClient]=useState(false);
+  const [clientFeedback,setClientFeedback]=useState('');
+  const [userSearch,setUserSearch]=useState('');
   const [editingUserIndex, setEditingUserIndex] = useState(null);
   const [editingLocationIndex, setEditingLocationIndex] = useState(null);
 
@@ -147,14 +155,16 @@ export default function Clientes() {
   });
 
   // CAMBIO: Añadimos entrada y salida al estado temporal del usuario
-  const [tempUser, setTempUser] = useState({ name: '', phone: '', email: '', role: 'Encargado', entrada: '08:00', salida: '17:00', whatsappOptIn: false });
+  const [tempUser, setTempUser] = useState({ name: '', phone: '', email: '', role: 'Encargado', entrada: '', salida: '', whatsappOptIn: false });
   const [tempLoc, setTempLoc] = useState({ alias: '', address: '', lat: null, lon: null, assignedTo: 'General' });
 
   // === 1. LEER CLIENTES ===
   useEffect(() => {
     const unsubscribe = onSnapshot(
-      collection(db, 'clientes'),
+      collection(db, 'clientes'),{includeMetadataChanges:true},
       snapshot => {
+        if(snapshot.metadata.hasPendingWrites){setClientsSync('cache');return;}
+        setClientsSync(snapshot.metadata.fromCache?'cache':'live');
         const docs = snapshot.docs
           .map(clientDoc => {
               const data = clientDoc.data();
@@ -165,25 +175,42 @@ export default function Clientes() {
         setLoading(false);
       },
       error => {
-        console.error('No se pudieron cargar los clientes:', error);
+        setClientsSync('error');console.error('No se pudieron cargar los clientes:', error);
         setLoading(false);
       }
     );
     return () => unsubscribe();
   }, []);
 
+  // Refresh only untouched classic forms. Never replace an operator's open draft.
+  useEffect(()=>{
+    if(!showModal||!editingId||savingClientRef.current||clientsSync!=='live'||editingUserIndex!==null||editingLocationIndex!==null||tempUser.name||tempUser.phone||tempUser.email||tempUser.entrada||tempUser.salida||tempLoc.alias||tempLoc.address)return;
+    const remote=clients.find(x=>x.id===editingId);
+    if(remote&&!companyIsDirty(editBaseline.current,newClient)&&companyIsDirty(editBaseline.current,remote)){
+      editBaseline.current=remote;
+      setNewClient({...remote,users:sortUsersAZ(remote.users||[]),locations:remote.locations||[]});
+      setClientFeedback('Programación actualizada desde el servidor.');
+    }
+  },[clients,clientsSync,editingId,showModal]);
+  const reloadClassic=async()=>{
+    if(!editingId||savingClientRef.current)return;
+    if(!window.confirm('¿Cargar la versión guardada por otros operadores y descartar tus ediciones locales?'))return;
+    savingClientRef.current=true;setSavingClient(true);
+    try{const latest=await readCompanyFromServer(editingId);handleEdit(latest);setClientFeedback('Versión guardada cargada desde el servidor.');}
+    catch(error){setClientFeedback('No se pudo consultar el servidor: '+error.message);}
+    finally{savingClientRef.current=false;setSavingClient(false);}
+  };
   // === 2. GUARDAR (CREAR O EDITAR) ===
   const handleSaveClient = async () => {
       if(!newClient.name) return alert("El nombre es obligatorio");
-
+      if(savingClientRef.current)return;
+      savingClientRef.current=true;setSavingClient(true);
       try {
           if (editingId) {
               // === MODO EDICIÓN ===
-              const clientRef = doc(db, "clientes", editingId);
-              await updateDoc(clientRef, {
-                  ...newClient,
-                  users: sortUsersAZ(newClient.users || []),
-              });
+              const saved=await saveCompanyChanges(editingId,editBaseline.current,{...newClient,users:sortUsersAZ(newClient.users||[])});
+              editBaseline.current=saved;setNewClient({...saved,users:sortUsersAZ(saved.users||[])});setClientFeedback('✓ Cambios guardados. Puedes continuar editando.');
+              return;
           } else {
               // === MODO CREACIÓN ===
               const clientToSave = {
@@ -199,31 +226,28 @@ export default function Clientes() {
           resetForm();
       } catch (error) {
           console.error("Error:", error);
-          alert("Error al guardar cliente");
-      }
+          setClientFeedback("No se guardó: "+error.message);alert(error.message);
+      }finally{savingClientRef.current=false;setSavingClient(false);}
   };
 
   // === 3. PREPARAR EDICIÓN ===
   const handleEdit = (client) => {
+      editBaseline.current=client;setClientFeedback('');setUserSearch('');
       setEditingId(client.id);
-      setNewClient({
-          name: client.name,
-          type: client.type,
-          phone: client.phone || '',
-          email: client.email || '',
-          users: sortUsersAZ(client.users || []),
-          locations: client.locations || []
-      });
+      setNewClient({...client,users:sortUsersAZ(client.users||[]),locations:client.locations||[]});
+      setEditingUserIndex(null);setEditingLocationIndex(null);
+      setTempUser({name:'',phone:'',email:'',role:'Encargado',entrada:'',salida:'',whatsappOptIn:false});
+      setTempLoc({alias:'',address:'',lat:null,lon:null,assignedTo:'General'});
       setShowModal(true);
   };
 
   const resetForm = () => {
       setNewClient({ name: '', type: 'Empresa', phone: '', email: '', users: [], locations: [] });
-      setTempUser({ name: '', phone: '', email: '', role: 'Encargado', entrada: '08:00', salida: '17:00', whatsappOptIn: false }); 
+      setTempUser({ name: '', phone: '', email: '', role: 'Encargado', entrada: '', salida: '', whatsappOptIn: false }); 
       setEditingUserIndex(null);
       setEditingLocationIndex(null);
       setTempLoc({ alias: '', address: '', lat: null, lon: null, assignedTo: 'General' });
-      setEditingId(null);
+      setEditingId(null);editBaseline.current=null;setClientFeedback('');setUserSearch('');
   };
 
   const handleDelete = async (id) => {
@@ -234,14 +258,19 @@ export default function Clientes() {
 
   const persistClientArrays = async (users, locations) => {
       if (!editingId) return;
-      await updateDoc(doc(db, 'clientes', editingId), {
-          users,
-          locations,
-          updatedAt: new Date().toISOString()
-      });
+      if(savingClientRef.current)throw new Error('Hay un guardado en curso.');
+      savingClientRef.current=true;setSavingClient(true);
+      try{
+        const saved=await saveCompanyChanges(editingId,editBaseline.current,{users,locations});
+        editBaseline.current=saved;
+        setNewClient(prev=>({...prev,users:sortUsersAZ(saved.users||[]),locations:saved.locations||[]}));
+        setClientFeedback('✓ Cambios guardados y confirmados.');
+      }catch(error){setClientFeedback('No se guardó: '+error.message);throw error;}
+      finally{savingClientRef.current=false;setSavingClient(false);}
   };
 
   const addUser = async () => {
+      if(savingClientRef.current)return;
       if(!tempUser.name || (!tempUser.phone && !tempUser.email)) {
           return alert("Ingresa el nombre y al menos teléfono o correo");
       }
@@ -302,8 +331,8 @@ export default function Clientes() {
               phone: existing?.phone || '',
               email: existing?.email || '',
               role: existing?.role || 'Usuario',
-              entrada: existing?.entrada || '08:00',
-              salida: existing?.salida || '17:00', whatsappOptIn: existing?.whatsappOptIn === true
+              entrada: existing?.entrada ?? '',
+              salida: existing?.salida ?? '', whatsappOptIn: existing?.whatsappOptIn === true
           });
           alert(
               `Este usuario ya existe como "${existing?.name || 'usuario registrado'}". ` +
@@ -333,15 +362,15 @@ export default function Clientes() {
             )
           : newClient.locations;
 
-      setNewClient({...newClient, users: sortedUsers, locations});
+      if(!editingId)setNewClient({...newClient,users:sortedUsers,locations});
       try {
           await persistClientArrays(sortedUsers, locations);
-          if (editingId) alert(editingUserIndex !== null ? 'Usuario actualizado correctamente.' : 'Usuario agregado correctamente.');
+          if(editingId)setClientFeedback(editingUserIndex!==null?'✓ Usuario actualizado.':'✓ Usuario agregado.');
       } catch (error) {
           console.error('No se pudo guardar el usuario:', error);
-          return alert('No fue posible guardar el usuario en la base de datos.');
+          return alert(error.message||'No fue posible guardar el usuario.');
       }
-      setTempUser({ name: '', phone: '', email: '', role: 'Encargado', entrada: '08:00', salida: '17:00', whatsappOptIn: false }); 
+      setTempUser({ name: '', phone: '', email: '', role: 'Encargado', entrada: '', salida: '', whatsappOptIn: false }); 
       setEditingUserIndex(null);
   };
 
@@ -353,8 +382,8 @@ export default function Clientes() {
           phone: user?.phone || '',
           email: user?.email || '',
           role: user?.role || 'Usuario',
-          entrada: user?.entrada || '08:00',
-          salida: user?.salida || '17:00', whatsappOptIn: user?.whatsappOptIn === true
+          entrada: user?.entrada ?? '',
+          salida: user?.salida ?? '', whatsappOptIn: user?.whatsappOptIn === true
       });
       setEditingUserIndex(index);
   };
@@ -364,7 +393,7 @@ export default function Clientes() {
       const locations = [...newClient.locations];
       if (editingLocationIndex !== null) locations[editingLocationIndex] = tempLoc;
       else locations.push(tempLoc);
-      setNewClient({...newClient, locations});
+      if(!editingId)setNewClient({...newClient,locations});
       try {
           await persistClientArrays(newClient.users, locations);
           if (editingId) alert(editingLocationIndex !== null ? 'Ubicación actualizada correctamente.' : 'Ubicación agregada correctamente.');
@@ -386,7 +415,7 @@ export default function Clientes() {
       if (!confirm(`¿Eliminar a ${user?.name || 'este usuario'}?`)) return;
       const users = newClient.users.filter((_, itemIndex) => itemIndex !== index);
       const locations = newClient.locations.filter(location => location.assignedTo !== user?.name);
-      setNewClient({ ...newClient, users, locations });
+      if(!editingId)setNewClient({...newClient,users,locations});
       try {
           await persistClientArrays(users, locations);
       } catch (error) {
@@ -397,7 +426,7 @@ export default function Clientes() {
 
   const deleteLocation = async (index) => {
       const locations = newClient.locations.filter((_, itemIndex) => itemIndex !== index);
-      setNewClient({ ...newClient, locations });
+      if(!editingId)setNewClient({...newClient,locations});
       try {
           await persistClientArrays(newClient.users, locations);
       } catch (error) {
@@ -486,8 +515,8 @@ export default function Clientes() {
                   phone,
                   email: row.email,
                   role: row.role,
-                  entrada: row.entrada,
-                  salida: row.salida
+                  entrada: row.entrada||users[existingIndex]?.entrada||'',
+                  salida: row.salida||users[existingIndex]?.salida||''
               };
 
               if (existingIndex >= 0) {
@@ -536,16 +565,12 @@ export default function Clientes() {
               }
           }
 
-          await updateDoc(doc(db, 'clientes', client.id), {
-              users: sortUsersAZ(users),
-              locations,
-              updatedAt: new Date().toISOString()
-          });
+          await saveCompanyChanges(client.id,client,{users:sortUsersAZ(users),locations});
 
           setBulkResult({ created, updated, locationsAdded, skipped: bulkRows.length - validRows.length });
       } catch (error) {
           console.error(error);
-          alert('No se pudo completar la carga masiva.');
+          alert(error.message||'No se pudo completar la carga masiva.');
       } finally {
           setBulkLoading(false);
       }
@@ -642,18 +667,18 @@ export default function Clientes() {
       </div>
       )}
 
-      {enterpriseWorkspaceOpen && <TripLogixEnterpriseWorkspace clients={clients} initial={enterpriseWorkspaceInitial} onClose={() => {setEnterpriseWorkspaceOpen(false);setEnterpriseWorkspaceInitial(null);}} />}
+      {enterpriseWorkspaceOpen && <TripLogixEnterpriseWorkspace clients={clients} liveStatus={clientsSync} initial={enterpriseWorkspaceInitial} onClose={() => {setEnterpriseWorkspaceOpen(false);setEnterpriseWorkspaceInitial(null);}} />}
 
       {/* MODAL */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
             <div className="bg-white w-full max-w-5xl h-[100dvh] sm:h-[85vh] rounded-none sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
-                    <h3 className="font-bold text-slate-800">{editingId ? 'Editar Cliente' : 'Alta de Cliente'}</h3>
-                    <button onClick={() => setShowModal(false)}><X className="w-5 h-5 text-slate-400 hover:text-red-500"/></button>
+                    <div><h3 className="font-bold text-slate-800">{editingId ? 'Editar Cliente' : 'Alta de Cliente'}</h3>{editingId&&clients.some(c=>c.id===editingId&&companyIsDirty(editBaseline.current,c))&&<p role="status" className="text-xs text-amber-700">Otro operador guardó cambios. El guardado combinará registros distintos y avisará si hay conflicto. <button type="button" disabled={savingClient} onClick={reloadClassic} className="underline font-bold">Ver versión guardada</button></p>}</div>
+                    <button disabled={savingClient} onClick={() => setShowModal(false)}><X className="w-5 h-5 text-slate-400 hover:text-red-500"/></button>
                 </div>
                 
-                <div className="flex-1 flex flex-col xl:flex-row overflow-y-auto xl:overflow-hidden min-h-0">
+                <div inert={savingClient?true:undefined} className="flex-1 flex flex-col xl:flex-row overflow-y-auto xl:overflow-hidden min-h-0">
                     {/* COLUMNA IZQUIERDA */}
                     <div className="w-full xl:w-1/3 p-4 sm:p-6 border-b xl:border-b-0 xl:border-r border-slate-100 overflow-visible xl:overflow-y-auto bg-slate-50/50 shrink-0">
                         <h4 className="text-xs font-bold text-slate-500 uppercase mb-4">Información General</h4>
@@ -678,32 +703,37 @@ export default function Clientes() {
                             <div className="mb-8">
                                 <h4 className="text-xs font-bold text-slate-500 uppercase mb-3 flex items-center gap-2"><Users className="w-4 h-4"/> Usuarios Autorizados</h4>
                                 <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 mb-3">
-                                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2 mb-2">
-                                        <input placeholder="Nombre" className="text-xs p-2 rounded border outline-none focus:border-blue-500 md:col-span-3" value={tempUser.name} onChange={e => setTempUser({...tempUser, name: e.target.value})} />
+                                    <div className={editingUserIndex!==null?'fixed inset-0 z-[150] bg-slate-950/60 flex justify-center items-center p-4':''}>
+                                    <div className={'grid grid-cols-1 md:grid-cols-6 gap-3 mb-2 '+(editingUserIndex!==null?'bg-white rounded-xl p-5 w-full max-w-2xl max-h-[90dvh] overflow-y-auto shadow-xl':'')}>
+                                      {editingUserIndex!==null&&<div className="md:col-span-6 flex justify-between items-center"><h3 className="font-bold text-lg">Editar usuario · {newClient.users[editingUserIndex]?.name}</h3><button type="button" disabled={savingClient} onClick={()=>{setEditingUserIndex(null);setTempUser({name:'',phone:'',email:'',role:'Encargado',entrada:'',salida:'',whatsappOptIn:false});}}><X/></button></div>}
+                                        <input placeholder="Nombre" className="text-xs p-2 rounded border outline-none focus:border-blue-500 md:col-span-2" value={tempUser.name} onChange={e => setTempUser({...tempUser, name: e.target.value})} />
                                         <input type="tel" placeholder="Teléfono" className="text-xs p-2 rounded border outline-none focus:border-blue-500 md:col-span-2" value={tempUser.phone} onChange={e => setTempUser({...tempUser, phone: e.target.value})} />
-                                        <input type="email" placeholder="Correo" className="text-xs p-2 rounded border outline-none focus:border-blue-500 md:col-span-3" value={tempUser.email || ''} onChange={e => setTempUser({...tempUser, email: e.target.value})} />
+                                        <input type="email" placeholder="Correo" className="text-xs p-2 rounded border outline-none focus:border-blue-500 md:col-span-2" value={tempUser.email || ''} onChange={e => setTempUser({...tempUser, email: e.target.value})} />
                                         
-                                        <div className="flex items-center gap-1 md:col-span-1" title="Hora de Entrada">
-                                            <span className="text-[9px] font-bold text-slate-400">ENT:</span>
-                                            <input type="time" className="text-xs p-2 rounded border w-full outline-none focus:border-blue-500" value={tempUser.entrada} onChange={e => setTempUser({...tempUser, entrada: e.target.value})} />
+                                        <div className="flex items-center gap-1 md:col-span-3 flex-wrap" title="Hora de Entrada">
+                                            <span className="text-xs font-bold text-slate-600">Entrada:</span>
+                                            <input type="time" className="text-base min-w-[125px] p-3 rounded border w-full outline-none focus:border-blue-500" value={tempUser.entrada} onChange={e => setTempUser({...tempUser, entrada: e.target.value})} />
                                         </div>
-                                        <div className="flex items-center gap-1 md:col-span-1" title="Hora de Salida">
-                                            <span className="text-[9px] font-bold text-slate-400">SAL:</span>
-                                            <input type="time" className="text-xs p-2 rounded border w-full outline-none focus:border-blue-500" value={tempUser.salida} onChange={e => setTempUser({...tempUser, salida: e.target.value})} />
+                                        <div className="flex items-center gap-1 md:col-span-3 flex-wrap" title="Hora de Salida">
+                                            <span className="text-xs font-bold text-slate-600">Salida:</span>
+                                            <input type="time" className="text-base min-w-[125px] p-3 rounded border w-full outline-none focus:border-blue-500" value={tempUser.salida} onChange={e => setTempUser({...tempUser, salida: e.target.value})} />
                                         </div>
 
-                                        <button type="button" onClick={addUser} className="bg-slate-800 text-white text-xs rounded font-bold hover:bg-slate-700 transition md:col-span-2">{editingUserIndex !== null ? 'Actualizar' : 'Agregar'}</button>
-                                         <label className="md:col-span-12 flex gap-2 items-center text-[11px] text-slate-700 font-bold"><input type="checkbox" checked={tempUser.whatsappOptIn === true} onChange={e => setTempUser({...tempUser,whatsappOptIn:e.target.checked})} /> Confirmo que este pasajero autorizó expresamente recibir avisos de TRIPLOGIX por WhatsApp en su teléfono.</label>
+                                        <button type="button" onClick={addUser} disabled={savingClient} className="bg-slate-800 text-white text-sm p-3 rounded font-bold hover:bg-slate-700 transition md:col-span-6 disabled:opacity-50">{savingClient?'Guardando…':editingUserIndex !== null ? 'Actualizar usuario' : 'Agregar usuario'}</button>
+                                        {editingUserIndex!==null&&clientFeedback.startsWith('No se guardó')&&<p role="alert" className="md:col-span-6 text-sm text-red-700">{clientFeedback} <button type="button" onClick={reloadClassic} className="underline font-bold">Ver versión guardada</button></p>}
+                                         <label className="md:col-span-6 flex gap-2 items-center text-[11px] text-slate-700 font-bold"><input type="checkbox" checked={tempUser.whatsappOptIn === true} onChange={e => setTempUser({...tempUser,whatsappOptIn:e.target.checked})} /> Confirmo que este pasajero autorizó expresamente recibir avisos de TRIPLOGIX por WhatsApp en su teléfono.</label>
                                     </div>
+                                    </div>
+                                    <input aria-label="Buscar usuario" placeholder="Buscar usuario por nombre" value={userSearch} onChange={e=>setUserSearch(e.target.value)} className="w-full p-3 text-sm border rounded-lg mt-3"/>
                                     <div className="space-y-2 mt-4">
-                                        {newClient.users.map((u, i) => (
+                                        {newClient.users.map((u,i)=>({u,i})).filter(({u})=>normalizeText(u.name).toLowerCase().includes(normalizeText(userSearch).toLowerCase())).map(({u,i}) => (
                                             <div key={i} className="flex justify-between items-center text-xs bg-white p-3 rounded border border-slate-100 shadow-sm">
                                                 <span className="flex items-center flex-wrap gap-2">
                                                     <span className="font-bold text-slate-700">{u.name}</span> 
                                                     <span className="text-slate-400">({u.phone || u.email || 'Sin contacto'})</span>
-                                                    {u.entrada && u.salida && (
+                                                    {(u.entrada || u.salida) && (
                                                         <span className="text-[9px] bg-slate-100 text-slate-600 px-2 py-1 rounded-full font-bold flex items-center gap-1">
-                                                            <Clock className="w-3 h-3"/> {u.entrada} a {u.salida}
+                                                            <Clock className="w-3 h-3"/> Entrada: {u.entrada||'—'} · Salida: {u.salida||'—'}
                                                         </span>
                                                     )}
                                                 </span>
@@ -776,8 +806,8 @@ export default function Clientes() {
                     </div>
                 </div>
                 <div className="p-4 border-t border-slate-100 bg-white flex justify-end gap-3 shrink-0">
-                    <button onClick={() => setShowModal(false)} className="px-5 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 rounded transition">Cancelar</button>
-                    <button onClick={handleSaveClient} className="px-6 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded flex items-center gap-2 shadow-lg shadow-blue-500/30 transition">
+                    <button disabled={savingClient} onClick={() => setShowModal(false)} className="px-5 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 rounded transition">Cancelar</button>
+                    <span role="status" className="mr-auto self-center text-xs font-semibold text-slate-700">{clientFeedback}</span><button disabled={savingClient} onClick={handleSaveClient} className="px-6 py-2 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded flex items-center gap-2 shadow-lg shadow-blue-500/30 transition">
                         <Save className="w-4 h-4"/> {editingId ? 'Actualizar Cliente' : 'Guardar Cliente'}
                     </button>
                 </div>

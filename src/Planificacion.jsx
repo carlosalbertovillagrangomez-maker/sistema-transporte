@@ -428,7 +428,7 @@ const buildCanonicalClientRoster = (clientObj) => {
             normalizeRosterIdentity(location?.assignedTo) === userKey
         ) || null;
 
-        const matchedLocation = byAddress || byAssignedTo;
+        const matchedLocation = user?.homeSource==='profile' ? null : (byAddress || byAssignedTo);
 
         const finalAddress = String(
             matchedLocation?.address ||
@@ -448,8 +448,8 @@ const buildCanonicalClientRoster = (clientObj) => {
             lon,
             lng,
             included: false,
-            entrada: user?.entrada || '08:00',
-            salida: user?.salida || '17:00',
+            entrada: user?.entrada ?? '',
+            salida: user?.salida ?? '',
             phone: normalizeContactPhone(
                 user?.phone,
                 user?.telefono,
@@ -1532,6 +1532,8 @@ export default function Planificacion() {
           .map(({ rosterUserKey, ...employee }) => employee);
 
       if(activeEmps.length === 0) return alert("No hay empleados seleccionados para planificar.");
+      const invalidTimes=activeEmps.filter(emp=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(mode==='Ida'?emp.entrada:emp.salida));
+      if(invalidTimes.length)return alert('Falta la hora del sentido seleccionado para: '+invalidTimes.map(e=>e.assignedTo).join(', ')+'. Corrige o desmarca esos pasajeros antes de continuar.');
 
       const duplicateNames = new Map();
       activeEmps.forEach(employee => {
@@ -1580,8 +1582,8 @@ export default function Planificacion() {
       const driverWarnings = new Set();
 
       const getOfficialTime = (emp) => mode === 'Ida'
-          ? (emp.entrada || '08:00')
-          : (emp.salida || '17:00');
+          ? emp.entrada
+          : emp.salida;
 
       const resolveAiDriver = (employees, routeLabel = '') => {
           const sourceNames = [...new Set(

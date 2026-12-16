@@ -14,6 +14,9 @@ import AccesosEmpresas from './AccesosEmpresas';
 import CompanyMonitor from './CompanyMonitor';
 import Recuperaciones from './Recuperaciones';
 import TripLogixWhatsAppConfig from './TripLogixWhatsAppConfig';
+import TripLogixWhatsAppActions from './TripLogixWhatsAppActions.jsx';
+import {whatsappAuth} from './TripLogixWhatsAppAuth.jsx';
+import {signOut as signOutWhatsApp} from 'firebase/auth';
 
 // FIREBASE
 import { db } from './firebase';
@@ -800,6 +803,7 @@ function App() {
 
   const handleDispatcherLogout = useCallback(() => {
       try { localStorage.removeItem('triplogix_dispatcher_session'); } catch (_) {}
+      signOutWhatsApp(whatsappAuth()).catch(()=>{});
       setCurrentUser(null);
   }, []);
 
@@ -2039,6 +2043,7 @@ const getFilteredAndSortedRoutes = () => {
                                         </div>
                                     )}
                                     
+                                    <div className="mb-2"><TripLogixWhatsAppActions route={ruta}/></div>
                                     <div className="flex gap-2 mb-4">
                                         <div className="flex-1 bg-slate-50 rounded-xl border border-slate-100 p-3 space-y-1.5">
                                             <div className="flex justify-between text-[10px] gap-3"><span className="text-slate-400 uppercase font-black tracking-widest">Programado:</span><span className="font-mono font-bold text-slate-700">{getPlannedStartTime(ruta) || '--:--'}</span></div>

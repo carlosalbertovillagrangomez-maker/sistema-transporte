@@ -123,7 +123,7 @@ const normalizeContactPhone = (...values) => {
 
 const getClientUserWhatsAppConsent = (clientData, employee) => {
     const user = clientData?.users?.find(item => item?.name === employee?.assignedTo);
-    return user?.whatsappOptIn === true || employee?.whatsappOptIn === true;
+    return user ? user.whatsappOptIn===true&&user.whatsappOptOut!==true&&!user.whatsappRevokedAt : employee?.whatsappOptIn===true;
 };
 
 const getClientUserPhone = (clientData, personName, fallback = '') => {
@@ -572,8 +572,8 @@ export default function Planificacion() {
   const [rosterSearch, setRosterSearch] = useState('');
 
   const [carpoolGroups, setCarpoolGroups] = useState([]);
-  const [notifyWhatsAppAfterDispatch, setNotifyWhatsAppAfterDispatch] = useState(false);
-  const [whatsAppDispatchKey, setWhatsAppDispatchKey] = useState('');
+
+
   const [dispatchingGroups, setDispatchingGroups] = useState(false);
   const [previewGroupId, setPreviewGroupId] = useState('all');
   const [fetchingRealRoutes, setFetchingRealRoutes] = useState(false);
@@ -918,6 +918,7 @@ export default function Planificacion() {
       const rutaSave = {
           ...newRoute,
           client: walkUpMode ? (newRoute.client || 'Servicio ocasional') : newRoute.client,
+          clientId: walkUpMode?'':(selectedClientData?.id||existingRoute?.clientId||''),
           driver: newRoute.driver,
           driverId: newRoute.driverId,
           driverQuickRegistration: Boolean(availableDrivers.find(d => d.id === newRoute.driverId)?.quickRegistration),
@@ -2016,7 +2017,7 @@ export default function Planificacion() {
 
   const handleConfirmAndDispatch = async () => {
       if (dispatchingGroups || fetchingRealRoutes) return;
-      if (notifyWhatsAppAfterDispatch && !whatsAppDispatchKey.trim()) return alert('Introduce la clave operativa de WhatsApp configurada en Vercel.');
+
       if(!newRoute.client || !newRoute.scheduledDate) return alert("Falta configurar Empresa y Fecha.");
       const oficina = selectedClientData?.locations.find(loc => loc.assignedTo === 'General');
       if(!oficina) return alert("Esta empresa no tiene configurada la Sede 'General'.");
@@ -2337,6 +2338,7 @@ export default function Planificacion() {
 
               const newTrip = {
                   client: newRoute.client,
+                  clientId: selectedClientData?.id||'',
                   driver: g.driverName,
                   driverId: g.driverId,
                   driverQuickRegistration: Boolean(availableDrivers.find(d => d.id === g.driverId)?.quickRegistration),
@@ -2387,39 +2389,7 @@ export default function Planificacion() {
               const created = await addDoc(collection(db, "rutas"), newTrip);
               createdRouteIds.push(created.id);
           }
-          let notice = '';
-          if (notifyWhatsAppAfterDispatch && createdRouteIds.length) {
-              const stats = {sent:0,skipped:0,failed:0};
-              const batches = [];
-              // Hasta 5 rutas por solicitud; los grupos tienen 4 pasajeros y
-              // como máximo un conductor. Así no se rebasa el límite servidor.
-              for (let i=0;i<createdRouteIds.length;i+=5) batches.push(createdRouteIds.slice(i,i+5));
-              try {
-                  for (const batch of batches) {
-                      const response = await fetch('/api/whatsapp/sync', {
-                          method:'POST',
-                          headers:{'Content-Type':'application/json',Authorization:'Bearer ' + whatsAppDispatchKey.trim()},
-                          body:JSON.stringify({routeIds:batch,includeDrivers:true})
-                      });
-                      const result = await response.json().catch(() => ({}));
-                      if (!response.ok || result.status !== 'processed') {
-                          throw new Error(result.error || 'Meta no pudo procesar este lote.');
-                      }
-                      stats.sent += Number(result.sent || 0);
-                      stats.skipped += Number(result.skipped || 0);
-                      stats.failed += Number(result.failed || 0);
-                      if (result.limitReached) throw new Error('Se alcanzó el límite de envíos por lote; revisa los destinatarios pendientes.');
-                  }
-                  notice = 'WhatsApp: ' + stats.sent + ' enviados, ' + stats.skipped +
-                      ' omitidos y ' + stats.failed + ' fallidos. Sólo contactos autorizados.';
-              } catch(error) {
-                  notice = 'WhatsApp quedó pendiente o parcial. ' + stats.sent + ' enviados, ' +
-                      stats.skipped + ' omitidos y ' + stats.failed + ' fallidos. ' +
-                      error.message + ' Revisa Configuración WhatsApp y el registro de envíos.';
-              }
-          }
-          setWhatsAppDispatchKey('');
-          alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas.` + (notice ? '\n' + notice : ''));
+          alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas. Los avisos WhatsApp se revisan desde cada ruta guardada.`);
           setShowCarpoolModal(false);
       } catch(e) {
           console.error(e);
@@ -3207,17 +3177,7 @@ export default function Planificacion() {
                   </div>
 
                   <div className="p-3 sm:p-4 border-t border-slate-100 bg-white flex flex-wrap justify-end gap-2 sm:gap-3 shrink-0 shadow-[0_-10px_15px_rgba(0,0,0,0.05)] z-10">
-                      {carpoolStep === 2 && <div className="mr-auto min-w-[220px] max-w-xs space-y-2">
-                          <label className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                              <input type="checkbox" checked={notifyWhatsAppAfterDispatch} onChange={e => setNotifyWhatsAppAfterDispatch(e.target.checked)} /> Notificar por WhatsApp al confirmar
-                          </label>
-                          {notifyWhatsAppAfterDispatch && <>
-                              <input type="password" autoComplete="off" value={whatsAppDispatchKey}
-                                  onChange={e => setWhatsAppDispatchKey(e.target.value)} placeholder="Clave operativa de envíos (Vercel)"
-                                  className="w-full border border-slate-300 rounded-lg p-2 text-xs" />
-                              <p className="text-[10px] text-amber-700">Requiere Meta, plantillas aprobadas y consentimiento. Esta clave no se guarda.</p>
-                          </>}
-                      </div>}
+                      {carpoolStep===2&&<p className="mr-auto text-xs text-slate-500">WhatsApp: revisa los avisos desde las rutas guardadas. No se enviarán automáticamente.</p>}
                       <button onClick={() => setShowCarpoolModal(false)} className="px-6 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancelar</button>
                       {carpoolStep === 2 && (
                           <button disabled={dispatchingGroups || fetchingRealRoutes} onClick={handleConfirmAndDispatch} className="px-8 py-2.5 text-sm font-black text-white bg-orange-500 hover:bg-orange-600 rounded-lg shadow-xl shadow-orange-500/30 transition flex items-center gap-2 disabled:opacity-50"><Wand2 className="w-4 h-4"/> {dispatchingGroups ? "Guardando rutas..." : "Confirmar y Despachar"}</button>

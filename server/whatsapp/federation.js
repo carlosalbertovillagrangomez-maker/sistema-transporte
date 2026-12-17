@@ -22,6 +22,7 @@ export async function federatedAccessToken(settings, dependencies = {}) {
     // Imports and assertion retrieval happen inside the request, never at module load.
     const factory = dependencies.createClient || (await import('google-auth-library')).ExternalAccountClient.fromJSON;
     const subject = dependencies.getSubjectToken || (await import('@vercel/oidc')).getVercelOidcToken;
+    const audience = `https://iam.googleapis.com/projects/${FIREBASE_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${settings.pool}/providers/${settings.provider}`;
     const client = factory({
       type:'external_account',
       audience:`//iam.googleapis.com/projects/${FIREBASE_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${settings.pool}/providers/${settings.provider}`,
@@ -30,7 +31,7 @@ export async function federatedAccessToken(settings, dependencies = {}) {
       service_account_impersonation_url:`https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${settings.email}:generateAccessToken`,
       service_account_impersonation:{token_lifetime_seconds:900},
       scopes:['https://www.googleapis.com/auth/datastore','https://www.googleapis.com/auth/identitytoolkit'],
-      subject_token_supplier:{getSubjectToken:() => subject()},
+      subject_token_supplier:{getSubjectToken:() => subject({audience})},
     });
     if (!client) throw unavailable();
     const result = await client.getAccessToken();

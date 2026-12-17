@@ -20,7 +20,7 @@ test('WIF rechaza proyecto, cuenta o proveedor ajeno sin recurrir a una clave',a
 test('WIF obtiene la aserción dentro de la solicitud y limita ámbitos y vigencia',async()=>{
  let options,assertions=0;
  const result=await federatedAccessToken(federationConfig(env),{
-  getSubjectToken:async()=>{assertions++;return 'fixture-assertion';},
+  getSubjectToken:async options=>{assertions++;assert.equal(options.audience,'https://iam.googleapis.com/projects/779301031888/locations/global/workloadIdentityPools/triplogix-vercel/providers/vercel-production');return 'fixture-assertion';},
   createClient:config=>{options=config;return {getAccessToken:async()=>{assert.equal(await config.subject_token_supplier.getSubjectToken(),'fixture-assertion');return {token:'fixture-access-token'};}};},
  });
  assert.equal(result,'fixture-access-token');assert.equal(assertions,1);

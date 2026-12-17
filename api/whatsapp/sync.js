@@ -1,6 +1,7 @@
 import {config,configured,firebaseConfigured,createStore,authenticate,checkCron} from '../../server/whatsapp/store.js';
 import {handleRouteEvent,runScheduled} from '../../server/whatsapp/service.js';
 import {EVENTS,buildEvents,messageBody} from '../../server/whatsapp/core.js';
+import {sessionHandler} from '../../server/whatsapp/session.js';
 export const maxDuration=60;
 const demo=()=>{
  const now=Date.parse('2026-12-13T17:00:00Z'),p={passengerName:'Pasajero de prueba',phone:'6140000000',whatsappOptIn:true,stopIndex:0,pickupTime:'12:00',stopAddress:'Punto de prueba',movementType:'pickup'};
@@ -25,6 +26,7 @@ export default async function handler(req,res){
   catch{return res.status(503).json({error:'Trabajo programado incompleto. Revisar registro antes de repetir.'});}
  }
  if(req.method!=='POST')return res.status(405).json({error:'Método no permitido.'});
+ if(req.query?.session==='1')return sessionHandler()(req,res);
  if(!c.live)return res.status(409).json({error:'Integración en validación. Sin envíos ni acceso a datos reales.'});
  if(!configured(c))return res.status(503).json({error:'Falta configuración segura del servidor.'});
  try{

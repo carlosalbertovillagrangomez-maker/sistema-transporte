@@ -29,6 +29,14 @@ El backend también comprueba el estado actual de verificación del correo, adem
 
 El acceso admite cualquier cuenta de operador autorizada del Despachador, sin lista fija de correos ni condición por dominio. Cada alta, cambio de rol o baja debe administrarse desde una identidad confiable y actualizar los claims actuales por empresa. Tener un correo o aparecer en el login histórico no sustituye la verificación de identidad. Los datos de las cuentas iniciales se mantienen en el informe privado.
 
+## Activación y comprobación del acceso
+
+El enlace `/#activar-whatsapp` abre una página de recuperación de contraseña, verificación de correo y comprobación de permisos. La entrada carga esa página de forma independiente y no monta el Despachador ni sus suscripciones de datos. El operador solicita los correos por acción propia; la aplicación no los envía al abrir la página.
+
+`POST /api/whatsapp/sync?session=1` comprueba exclusivamente la identidad del solicitante en producción. Exige JWT válido y firmado, cuenta actual habilitada, correo verificado y claims actuales por empresa. Obtiene la credencial de Google de forma diferida, después de validar la firma. Solo consulta la cuenta de Auth y devuelve verificación, rol y número de empresas; no devuelve IDs, correos ni documentos operativos. No consulta Firestore ni Meta, no escribe y no envía mensajes. Preview rechaza esta comprobación antes de obtener credenciales.
+
+Esta consulta permite revisar permisos mientras los envíos están desactivados. No cambia los controles de consentimiento, auditoría, conciliación ni webhook exigidos para mensajes operativos. El POST normal de envío conserva sus gates originales.
+
 ## Comprobación real de conexión, sin envíos
 
 `npm run build` ejecuta primero `scripts/verify-whatsapp-wif.mjs`. Por defecto devuelve `skipped`, sin solicitar credenciales ni consultar Google. Solo una publicación de producción expresamente autorizada con `WHATSAPP_WIF_BUILD_CHECK=true` ejecuta el intercambio WIF real. Un error detiene la compilación antes de publicar.
@@ -63,7 +71,7 @@ node --test tests/*.test.js
 npm run build
 ```
 
-Validación local de este candidato: 123 pruebas de aplicación aprobadas y compilación Vite correcta. Las 5 pruebas de reglas en emulador se aprobaron antes de añadir la comprobación de compilación; las reglas no cambiaron. WIF y la nueva comprobación se probaron con proveedores simulados. Esto no acredita una conexión real con Google, autorización de operadores reales, compatibilidad Android, recepción de webhooks comerciales ni entrega WhatsApp.
+Validación local de este candidato: 127 pruebas de aplicación aprobadas y compilación Vite correcta. Las 5 pruebas de reglas en emulador se aprobaron antes de añadir las comprobaciones de compilación y sesión; las reglas no cambiaron. La comprobación de sesión se probó con cuentas simuladas y JWT firmados. Esto no acredita verificación de correos de operadores reales, compatibilidad Android, recepción de webhooks comerciales ni entrega WhatsApp. El informe privado conserva los resultados de la comprobación real de WIF y del alta administrativa.
 
 ## Condiciones de activación
 

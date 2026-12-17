@@ -35,6 +35,20 @@ El acceso admite cualquier cuenta de operador autorizada del Despachador, sin li
 
 La comprobación consulta exclusivamente la colección reservada `_triplogix_whatsapp_connectivity` con límite 1 y busca un UID aleatorio con prefijo `triplogix_connectivity_`. No escribe documentos, no busca operadores reales y no consulta Meta. Solo imprime indicadores de resultado y la etapa de fallo, sin datos de respuesta ni tokens. No crea un endpoint público de diagnóstico ni habilita los gates de mensajería. El resultado `passed` acredita intercambio y permisos de consulta; no acredita identidad de operadores, reglas seguras, consentimiento o entrega de mensajes.
 
+## Alta administrativa de operadores
+
+`scripts/provision-whatsapp-operators.py` se ejecuta exclusivamente con la sesión administrativa existente de Cloud Shell y `firebase-admin==7.8.0`. Comprobar el administrador y el proyecto; no dar estos permisos a la cuenta de ejecución del backend. Por defecto es una consulta sin cambios. `--apply` crea las cuentas que faltan y asigna los claims después de recibir autorización para esas cuentas y empresas.
+
+La opción explícita `--all-current-companies` toma una instantánea de documentos `clientes` de tipo `Empresa`, solicitando únicamente el campo `type`. No lee pasajeros, conductores ni contraseñas. Asigna IDs concretos, no comodines ni altas futuras. Conserva otros claims y detiene cuentas deshabilitadas, roles distintos, modificaciones concurrentes o claims superiores a 1,000 bytes. Verifica cada escritura. Un fallo parcial no borra cuentas ni revierte otras integraciones; la salida indica qué cuentas se completaron.
+
+El script no establece contraseñas, no marca correos verificados, no envía correos ni WhatsApps y no cambia reglas o permisos IAM. El token de la sesión del propietario permanece solo en memoria. Los operadores pueden pulsar **Establecer o recuperar mi contraseña** y, tras iniciar sesión, **Enviar correo de verificación** y **Ya verifiqué mi correo**. Estos botones solicitan las operaciones oficiales de Firebase solo por acción del operador. La autorización final exige correo verificado y claims actuales en servidor. No confundir el alta con la activación de mensajería.
+
+Validación del alta: cuatro pruebas unitarias de aislamiento, límites y cambios concurrentes; compatibilidad con Firebase Admin SDK 7.8.0 comprobada con HTTP simulado, sin crear usuarios reales.
+
+```bash
+python3 -m unittest discover -s tests -p 'test_whatsapp_operator_provision.py'
+```
+
 ## Propuesta de reglas aislada
 
 `security/whatsapp/firestore.candidate.rules` solo sirve para el emulador. Niega acceso cliente a las colecciones de credenciales/integración/WhatsApp, permite lectura de ruta y empresa por scope y deniega mutaciones cliente. **No es una política completa para las tres apps. No desplegarla en una base compartida.** Primero migrar autenticación, consultas y mutaciones de Despachador/Cliente/Conductor, definir política de las demás colecciones y validar en staging.

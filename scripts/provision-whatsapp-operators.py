@@ -120,11 +120,15 @@ def company_snapshot(token):
     return ids
 
 
-def operator_plan(email, record, company_ids):
+def operator_plan(email, record, company_ids, require_verified=False):
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
         raise ProvisionError('CORREO_INVALIDO', 'El correo indicado no tiene un formato valido.')
     if not company_ids or any(not re.fullmatch(r'[A-Za-z0-9_-]{10,128}', value) for value in company_ids):
         raise ProvisionError('EMPRESAS_INVALIDAS', 'Se requieren IDs de empresa explicitos y compatibles.')
+    if require_verified and record is None:
+        raise ProvisionError('CUENTA_NO_REGISTRADA', 'El operador debe registrar su correo real antes de autorizarlo.')
+    if require_verified and record.email_verified is not True:
+        raise ProvisionError('CORREO_NO_VERIFICADO', 'El operador debe verificar la posesion del correo real antes de autorizarlo.')
     if record is not None and (record.disabled or record.email.lower() != email.lower()):
         raise ProvisionError('CUENTA_REQUIERE_REVISION', 'La cuenta esta deshabilitada o su correo no coincide. No se modifica.')
     previous = dict(record.custom_claims or {}) if record is not None else {}
@@ -161,6 +165,7 @@ def main():
     parser.add_argument('--operators', nargs='+', required=True)
     parser.add_argument('--all-current-companies', action='store_true', required=True)
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--require-verified', action='store_true', help='Autoriza solo correos ya registrados y verificados; no crea cuentas.')
     args = parser.parse_args()
     set_stage('proyecto_activo')
     if gcloud('config', 'get-value', 'project') != PROJECT:
@@ -196,7 +201,7 @@ def main():
             record = auth.get_user_by_email(email)
         except auth.UserNotFoundError:
             record = None
-        plans.append(operator_plan(email, record, companies))
+        plans.append(operator_plan(email, record, companies, require_verified=args.require_verified))
     digest = hashlib.sha256(json.dumps(companies).encode()).hexdigest()[:12]
     print(json.dumps({'mode': 'apply' if args.apply else 'dry-run', 'project': PROJECT,
                       'companyCount': len(companies), 'companySnapshot': digest,

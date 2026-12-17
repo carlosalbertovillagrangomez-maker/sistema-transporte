@@ -31,7 +31,9 @@ El acceso admite cualquier cuenta de operador autorizada del Despachador, sin li
 
 ## Activación y comprobación del acceso
 
-El enlace `/#activar-whatsapp` abre una página de recuperación de contraseña, verificación de correo y comprobación de permisos. La entrada carga esa página de forma independiente y no monta el Despachador ni sus suscripciones de datos. El operador solicita los correos por acción propia; la aplicación no los envía al abrir la página.
+El enlace `/#activar-whatsapp` distingue usuario habitual y correo real. El operador registra un buzón al que tiene acceso, crea su contraseña segura y solicita un enlace de verificación por acción propia. El alias se guarda como nombre de perfil autodeclarado, sin valor de autorización. Registrar o verificar un correo no asigna rol ni empresas: el administrador debe confirmar el correo real y conceder los claims mediante una sesión confiable.
+
+La página también permite iniciar sesión, recuperar contraseña y comprobar permisos. Carga de forma independiente, sin montar el Despachador ni sus suscripciones de datos. No envía correos al abrirla, no sustituye el usuario del login histórico y no asigna permisos usando un alias público. Firebase envía un enlace de confirmación; este flujo no usa códigos numéricos.
 
 `POST /api/whatsapp/sync?session=1` comprueba exclusivamente la identidad del solicitante en producción. Exige JWT válido y firmado, cuenta actual habilitada, correo verificado y claims actuales por empresa. Obtiene la credencial de Google de forma diferida, después de validar la firma. Solo consulta la cuenta de Auth y devuelve verificación, rol y número de empresas; no devuelve IDs, correos ni documentos operativos. No consulta Firestore ni Meta, no escribe y no envía mensajes. Preview rechaza esta comprobación antes de obtener credenciales.
 
@@ -49,13 +51,13 @@ La comprobación consulta exclusivamente la colección reservada `_triplogix_wha
 
 La opción explícita `--all-current-companies` toma una instantánea de documentos `clientes` de tipo `Empresa`, solicitando únicamente el campo `type`. No lee pasajeros, conductores ni contraseñas. Asigna IDs concretos, no comodines ni altas futuras. Conserva otros claims y detiene cuentas deshabilitadas, roles distintos, modificaciones concurrentes o claims superiores a 1,000 bytes. Verifica cada escritura. Un fallo parcial no borra cuentas ni revierte otras integraciones; la salida indica qué cuentas se completaron.
 
-El script no establece contraseñas, no marca correos verificados, no envía correos ni WhatsApps y no cambia reglas o permisos IAM. El token de la sesión del propietario permanece solo en memoria. Los operadores pueden pulsar **Establecer o recuperar mi contraseña** y, tras iniciar sesión, **Enviar correo de verificación** y **Ya verifiqué mi correo**. Estos botones solicitan las operaciones oficiales de Firebase solo por acción del operador. La autorización final exige correo verificado y claims actuales en servidor. No confundir el alta con la activación de mensajería.
+El script no establece contraseñas, no marca correos verificados, no envía correos ni WhatsApps y no cambia reglas o permisos IAM. El token de la sesión del propietario permanece solo en memoria. Para el nuevo flujo de correo real, usar `--require-verified`: rechaza cuentas inexistentes o correos sin verificar antes de conceder permisos. El administrador debe aprobar la asociación entre operador y correo real; el nombre de perfil autodeclarado nunca autoriza la vinculación. La autorización final exige correo verificado y claims actuales en servidor. No confundir el registro con la activación de mensajería.
 
 El diagnóstico muestra la etapa y únicamente códigos permitidos: proyecto/cuenta incorrectos, dependencias, red, estado HTTP y códigos canónicos de Google. Nunca imprime el texto original del proveedor, sus cabeceras, URLs, stderr o cuerpos de respuesta. Una interrupción por teclado identifica la etapa sin reintentar. Las llamadas de gcloud tienen un límite de 45 segundos y las consultas de Auth de 30 segundos.
 
 Las solicitudes administrativas con la credencial temporal del propietario indican explícitamente el proyecto de cuota `sistema-transporte-dec9d`, mediante `x-goog-user-project` en REST y `quota_project_id` en el SDK. No cambia IAM ni registra pagos. Referencia oficial: https://docs.cloud.google.com/docs/authentication/rest.
 
-Validación del alta: nueve pruebas unitarias de aislamiento, límites, concurrencia, rechazo previo de otro proyecto/administrador y no divulgación de errores; el flujo completo de dos cuentas y su cabecera de proyecto se comprobó con Firebase Admin SDK 7.8.0 y HTTP simulado, sin crear usuarios reales.
+Validación del alta: once pruebas unitarias de aislamiento, límites, concurrencia, rechazo previo de otro proyecto/administrador, no divulgación de errores y exigencia de correo real registrado/verificado. El flujo previo completo de dos cuentas y su cabecera de proyecto se comprobó con Firebase Admin SDK 7.8.0 y HTTP simulado, sin crear usuarios reales.
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_whatsapp_operator_provision.py'

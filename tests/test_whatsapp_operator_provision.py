@@ -14,6 +14,19 @@ spec.loader.exec_module(provision)
 
 
 class OperatorProvisionTests(unittest.TestCase):
+    def test_verified_enrollment_rejects_missing_or_unverified_accounts(self):
+        user=types.SimpleNamespace(disabled=False,email='real@example.com',email_verified=False,custom_claims={})
+        for record,code in ((None,'CUENTA_NO_REGISTRADA'),(user,'CORREO_NO_VERIFICADO')):
+            with self.assertRaises(provision.ProvisionError) as caught:
+                provision.operator_plan('real@example.com',record,['company00001'],require_verified=True)
+            self.assertEqual(caught.exception.safe_code,code)
+
+    def test_self_declared_alias_does_not_define_authorized_companies(self):
+        user=types.SimpleNamespace(disabled=False,email='real@example.com',email_verified=True,display_name='untrusted-alias',custom_claims={})
+        plan=provision.operator_plan(user.email,user,['company00001'],require_verified=True)
+        self.assertEqual(plan['claims']['triplogixCompanyIds'],['company00001'])
+        self.assertEqual(user.custom_claims,{})
+
     def test_error_reports_stage_and_safe_codes_without_provider_payload(self):
         payload={'error':{'message':'Bearer fixture-secret-token', 'status':'PERMISSION_DENIED',
                           'details':[{'reason':'USER_PROJECT_DENIED', 'metadata':{'credential':'fixture-secret-token'}}]}}

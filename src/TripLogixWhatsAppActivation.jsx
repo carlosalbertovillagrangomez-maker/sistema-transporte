@@ -9,12 +9,13 @@ export default function TripLogixWhatsAppActivation(){
    <h1 className="text-2xl font-bold">Activa tu acceso de WhatsApp</h1>
    <p className="text-sm text-slate-600">Para operadores con una cuenta autorizada por TRIPLOGIX.</p>
    <ol className="list-decimal pl-5 text-sm space-y-2">
-    <li>Escribe tu correo y pulsa <strong>Establecer o recuperar mi contraseña</strong>.</li>
-    <li>Abre el correo recibido, establece tu contraseña y vuelve para iniciar sesión.</li>
-    <li>Solicita el correo de verificación. Abre su enlace y pulsa <strong>Ya verifiqué mi correo</strong>.</li>
-    <li>Pulsa <strong>Comprobar mis permisos</strong> para confirmar tus empresas autorizadas.</li>
+    <li>Indica tu <strong>usuario actual del Despachador</strong> y un <strong>correo real</strong> que puedas abrir.</li>
+    <li>Crea una contraseña para el acceso seguro y pulsa <strong>Registrar y enviar verificación</strong>.</li>
+    <li>Abre el enlace recibido en tu correo y pulsa <strong>Ya verifiqué mi correo</strong>. La confirmación llega mediante enlace.</li>
+    <li>Comparte con administración el correo que registraste para que autorice su vinculación. Después podrás <strong>Comprobar mis permisos</strong>.</li>
    </ol>
-   <WhatsAppSecureLogin />
+   <WhatsAppSecureLogin allowEnrollment />
+   <p className="text-sm text-slate-600">Tu usuario habitual del Despachador se conserva. El correo real se utilizará para verificar y recuperar este acceso seguro.</p>
    <p className="text-xs text-slate-500">La activación de tu cuenta no habilita el envío de mensajes. Cada operación conserva sus controles de autorización.</p>
    <a href="/" className="inline-block text-sm font-semibold text-orange-700 underline">Volver al Despachador</a>
   </section>

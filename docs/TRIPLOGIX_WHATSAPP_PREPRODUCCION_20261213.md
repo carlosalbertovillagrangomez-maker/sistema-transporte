@@ -14,18 +14,26 @@ Variables a configurar después de auditar IAM:
 WHATSAPP_FIREBASE_AUTH_MODE=wif
 GCP_PROJECT_ID=sistema-transporte-dec9d
 GCP_PROJECT_NUMBER=779301031888
-GCP_SERVICE_ACCOUNT_EMAIL=
-GCP_WORKLOAD_IDENTITY_POOL_ID=
-GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID=
+GCP_SERVICE_ACCOUNT_EMAIL=triplogix-whatsapp@sistema-transporte-dec9d.iam.gserviceaccount.com
+GCP_WORKLOAD_IDENTITY_POOL_ID=triplogix-wa-prod
+GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID=vercel-production
 ```
 
 Usar un proveedor que confíe únicamente en el equipo, proyecto y entorno aprobados; confirmar issuer mode de Vercel. Preview no debe recibir acceso al proyecto operativo. Conceder impersonación solo al sujeto previsto, sobre una cuenta de servicio auditada. No conceder propietario/editor ni permisos de administración de usuarios/claims al runtime. La propuesta de rol está en `security/whatsapp/backend-role.proposal.json`; validar compatibilidad y alcance antes de concederlo. IAM de Firestore evita las Security Rules; un rol estándar no demuestra aislamiento por colección.
+
+El proveedor dedicado usa una audiencia HTTPS explícita; `@vercel/oidc` obtiene para ella un token con emisor del equipo. El recurso previsto es `triplogix-wa-prod`, sin sufijos adicionales. Confirmar la configuración administrativa antes de establecer estas variables en producción; no basta con que sus nombres tengan formato válido.
 
 `bash scripts/audit-whatsapp-iam.sh` consulta metadatos de IAM, cuentas, políticas, pools y claves existentes. No crea ni exporta claves. Ejecutarlo solo en una sesión administrativa autorizada y mantener su salida privada. No se han aplicado cambios IAM desde esta rama.
 
 El backend también comprueba el estado actual de verificación del correo, además de JWT, revocación, cuenta activa y claims por empresa. No reutilizar roles de localStorage para conceder acceso.
 
 El acceso admite cualquier cuenta de operador autorizada del Despachador, sin lista fija de correos ni condición por dominio. Cada alta, cambio de rol o baja debe administrarse desde una identidad confiable y actualizar los claims actuales por empresa. Tener un correo o aparecer en el login histórico no sustituye la verificación de identidad. Los datos de las cuentas iniciales se mantienen en el informe privado.
+
+## Comprobación real de conexión, sin envíos
+
+`npm run build` ejecuta primero `scripts/verify-whatsapp-wif.mjs`. Por defecto devuelve `skipped`, sin solicitar credenciales ni consultar Google. Solo una publicación de producción expresamente autorizada con `WHATSAPP_WIF_BUILD_CHECK=true` ejecuta el intercambio WIF real. Un error detiene la compilación antes de publicar.
+
+La comprobación consulta exclusivamente la colección reservada `_triplogix_whatsapp_connectivity` con límite 1 y busca un UID aleatorio con prefijo `triplogix_connectivity_`. No escribe documentos, no busca operadores reales y no consulta Meta. Solo imprime indicadores de resultado y la etapa de fallo, sin datos de respuesta ni tokens. No crea un endpoint público de diagnóstico ni habilita los gates de mensajería. El resultado `passed` acredita intercambio y permisos de consulta; no acredita identidad de operadores, reglas seguras, consentimiento o entrega de mensajes.
 
 ## Propuesta de reglas aislada
 
@@ -37,7 +45,7 @@ node --test tests/*.test.js
 npm run build
 ```
 
-Validación local de este candidato: 120 pruebas de aplicación y 5 pruebas de reglas en emulador aprobadas; compilación Vite correcta. WIF se probó con proveedores simulados. Esto no acredita una conexión real con Google, autorización de operadores reales, compatibilidad Android, recepción de webhooks comerciales ni entrega WhatsApp.
+Validación local de este candidato: 123 pruebas de aplicación aprobadas y compilación Vite correcta. Las 5 pruebas de reglas en emulador se aprobaron antes de añadir la comprobación de compilación; las reglas no cambiaron. WIF y la nueva comprobación se probaron con proveedores simulados. Esto no acredita una conexión real con Google, autorización de operadores reales, compatibilidad Android, recepción de webhooks comerciales ni entrega WhatsApp.
 
 ## Condiciones de activación
 

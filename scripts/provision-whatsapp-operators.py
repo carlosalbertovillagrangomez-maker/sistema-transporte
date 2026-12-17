@@ -10,16 +10,87 @@ import json
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 PROJECT = 'sistema-transporte-dec9d'
 NUMBER = '779301031888'
+active_stage = 'inicio'
+
+
+class ProvisionError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.safe_code = code
+        self.safe_message = message
+
+
+def set_stage(name):
+    global active_stage
+    active_stage = name
+    print(json.dumps({'etapa': name, 'estado': 'revisando'}), flush=True)
+
+
+def safe_diagnostic(error, stage):
+    # Only local messages and allowlisted API codes may leave the process.
+    # Never print str(error), stderr, headers, URLs or response bodies.
+    result = {'estado': 'ALTA_INCOMPLETA', 'etapa': stage, 'codigo': 'ERROR_NO_CLASIFICADO'}
+    if isinstance(error, ProvisionError):
+        return {**result, 'codigo': error.safe_code, 'detalle': error.safe_message}
+    if isinstance(error, ModuleNotFoundError):
+        return {**result, 'codigo': 'SDK_NO_INSTALADO', 'detalle': 'Falta firebase-admin en el entorno Python utilizado.'}
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return {**result, 'codigo': 'TIEMPO_AGOTADO'}
+    if isinstance(error, subprocess.CalledProcessError):
+        return {**result, 'codigo': 'GCLOUD_FALLO', 'detalle': 'La consulta gcloud no termino correctamente; revisar la sesion activa.'}
+    payload = {}
+    response = getattr(error, 'http_response', None)
+    status = getattr(response, 'status_code', None)
+    if isinstance(error, urllib.error.HTTPError):
+        status = error.code
+        try:
+            payload = json.loads(error.read(16384))
+        except Exception:
+            pass
+    elif response is not None:
+        try:
+            payload = response.json()
+        except Exception:
+            pass
+    if isinstance(status, int) and 100 <= status <= 599:
+        result.update(codigo='GOOGLE_API_ERROR', httpStatus=status)
+    google_error = payload.get('error', {}) if isinstance(payload, dict) else {}
+    if not isinstance(google_error, dict):
+        google_error = {}
+    statuses = {'UNAUTHENTICATED', 'PERMISSION_DENIED', 'NOT_FOUND', 'INVALID_ARGUMENT',
+                'FAILED_PRECONDITION', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE', 'INTERNAL', 'ALREADY_EXISTS'}
+    google_status = google_error.get('status')
+    if isinstance(google_status, str) and google_status in statuses:
+        result['googleStatus'] = google_status
+    reasons = {'SERVICE_DISABLED', 'SERVICE_USAGE_DENIED', 'CONSUMER_INVALID', 'USER_PROJECT_DENIED',
+               'ACCESS_TOKEN_SCOPE_INSUFFICIENT', 'RATE_LIMIT_EXCEEDED', 'BILLING_DISABLED',
+               'PROJECT_DELETED', 'PROJECT_NOT_FOUND', 'SECURITY_POLICY_VIOLATED'}
+    details = google_error.get('details', [])
+    if isinstance(details, list):
+        for detail in details:
+            if isinstance(detail, dict) and isinstance(detail.get('reason'), str) and detail['reason'] in reasons:
+                result['googleReason'] = detail['reason']
+                break
+    sdk_codes = {'permission-denied', 'unauthenticated', 'not-found', 'invalid-argument',
+                 'failed-precondition', 'resource-exhausted', 'unavailable', 'internal',
+                 'already-exists', 'user-not-found', 'email-already-exists'}
+    sdk_code = getattr(error, 'code', None)
+    if isinstance(sdk_code, str) and sdk_code in sdk_codes:
+        result['sdkCode'] = sdk_code
+    if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
+        result['codigo'] = 'ERROR_DE_RED'
+    return result
 
 
 def gcloud(*args):
     return subprocess.run(['gcloud', *args], check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True).stdout.strip()
+                          stderr=subprocess.PIPE, text=True, timeout=45).stdout.strip()
 
 
 def company_snapshot(token):
@@ -31,7 +102,8 @@ def company_snapshot(token):
             params.append(('pageToken', page))
         url = (f'https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/'
                f'(default)/documents/clientes?{urllib.parse.urlencode(params)}')
-        request = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'})
+        request = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}',
+                                                       'x-goog-user-project': PROJECT})
         with urllib.request.urlopen(request, timeout=20) as response:
             data = json.load(response)
         for row in data.get('documents', []):
@@ -41,25 +113,27 @@ def company_snapshot(token):
         if not page:
             break
     ids = sorted(set(ids))
-    if not ids or any(not re.fullmatch(r'[A-Za-z0-9_-]{10,128}', value) for value in ids):
-        raise ValueError('Invalid company snapshot')
+    if not ids:
+        raise ProvisionError('SIN_EMPRESAS', 'No se encontraron documentos clientes de tipo Empresa. Sin altas.')
+    if any(not re.fullmatch(r'[A-Za-z0-9_-]{10,128}', value) for value in ids):
+        raise ProvisionError('ID_EMPRESA_INCOMPATIBLE', 'Hay IDs de empresa incompatibles con el backend. Sin altas.')
     return ids
 
 
 def operator_plan(email, record, company_ids):
     if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
-        raise ValueError('Invalid email')
+        raise ProvisionError('CORREO_INVALIDO', 'El correo indicado no tiene un formato valido.')
     if not company_ids or any(not re.fullmatch(r'[A-Za-z0-9_-]{10,128}', value) for value in company_ids):
-        raise ValueError('Explicit companies required')
+        raise ProvisionError('EMPRESAS_INVALIDAS', 'Se requieren IDs de empresa explicitos y compatibles.')
     if record is not None and (record.disabled or record.email.lower() != email.lower()):
-        raise ValueError('Account requires separate review')
+        raise ProvisionError('CUENTA_REQUIERE_REVISION', 'La cuenta esta deshabilitada o su correo no coincide. No se modifica.')
     previous = dict(record.custom_claims or {}) if record is not None else {}
     if previous.get('triplogixRole') not in (None, 'dispatcher'):
-        raise ValueError('Existing role requires separate review')
+        raise ProvisionError('ROL_REQUIERE_REVISION', 'La cuenta ya tiene otro rol. No se modifica.')
     claims = {**previous, 'triplogixRole': 'dispatcher',
               'triplogixCompanyIds': sorted(set(company_ids))}
     if len(json.dumps(claims, ensure_ascii=False, separators=(',', ':')).encode()) > 1000:
-        raise ValueError('Claim size exceeds Firebase limit')
+        raise ProvisionError('LIMITE_CLAIMS', 'Los permisos superan 1000 bytes. Se requiere otra estrategia de autorizacion.')
     return {'email': email, 'record': record, 'previous': previous, 'claims': claims}
 
 
@@ -71,11 +145,11 @@ def apply_plan(plan, backend):
     else:
         latest = backend.get_user(record.uid)
         if latest.disabled or latest.email.lower() != plan['email'].lower() or (latest.custom_claims or {}) != plan['previous']:
-            raise ValueError('Account changed; review again')
+            raise ProvisionError('CUENTA_CAMBIO', 'La cuenta cambio durante el proceso. Revisar antes de continuar.')
     backend.set_custom_user_claims(record.uid, plan['claims'])
     verified = backend.get_user(record.uid)
     if verified.custom_claims != plan['claims']:
-        raise ValueError('Claims not verified')
+        raise ProvisionError('CLAIMS_NO_CONFIRMADOS', 'La lectura posterior no confirma los permisos solicitados.')
     return {'email': verified.email, 'uid': verified.uid,
             'emailVerified': verified.email_verified,
             'companyCount': len(plan['claims']['triplogixCompanyIds']), 'claimsVerified': True}
@@ -88,26 +162,36 @@ def main():
     parser.add_argument('--all-current-companies', action='store_true', required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
+    set_stage('proyecto_activo')
     if gcloud('config', 'get-value', 'project') != PROJECT:
-        raise ValueError('Wrong project')
+        raise ProvisionError('PROYECTO_INCORRECTO', f'La sesion debe apuntar a {PROJECT}. Sin cambios.')
+    set_stage('numero_proyecto')
     if gcloud('projects', 'describe', PROJECT, '--format=value(projectNumber)') != NUMBER:
-        raise ValueError('Wrong project number')
-    if gcloud('auth', 'list', '--filter=status:ACTIVE', '--format=value(account)') != args.expected_admin:
-        raise ValueError('Wrong administrator')
+        raise ProvisionError('NUMERO_PROYECTO_INCORRECTO', 'El numero del proyecto no coincide. Sin cambios.')
+    set_stage('cuenta_administradora')
+    if gcloud('auth', 'list', '--filter=status:ACTIVE', '--format=value(account)').casefold() != args.expected_admin.strip().casefold():
+        raise ProvisionError('ADMINISTRADOR_DISTINTO', 'La cuenta gcloud activa no coincide con --expected-admin. Sin cambios.')
     # Token never enters argv, environment variables, logs or a file.
+    set_stage('credencial_temporal')
     token = gcloud('auth', 'print-access-token')
+    if not token:
+        raise ProvisionError('SIN_CREDENCIAL', 'gcloud no devolvio una credencial temporal. Sin cambios.')
+    set_stage('catalogo_empresas')
     companies = company_snapshot(token)
+    print(json.dumps({'empresasEncontradas': len(companies)}), flush=True)
+    set_stage('inicializar_sdk')
     import firebase_admin
     from firebase_admin import auth, credentials
     from google.oauth2.credentials import Credentials
 
     class OwnerCredential(credentials.Base):
         def get_credential(self):
-            return Credentials(token=token)
+            return Credentials(token=token, quota_project_id=PROJECT)
 
-    firebase_admin.initialize_app(OwnerCredential(), {'projectId': PROJECT})
+    firebase_admin.initialize_app(OwnerCredential(), {'projectId': PROJECT, 'httpTimeout': 30})
     plans = []
-    for email in dict.fromkeys(args.operators):
+    set_stage('consultar_operadores')
+    for email in dict.fromkeys(value.strip().lower() for value in args.operators):
         try:
             record = auth.get_user_by_email(email)
         except auth.UserNotFoundError:
@@ -118,16 +202,20 @@ def main():
                       'companyCount': len(companies), 'companySnapshot': digest,
                       'operators': [plan['email'] for plan in plans]}, ensure_ascii=False))
     if args.apply:
+        set_stage('aplicar_permisos')
         for plan in plans:
-            print(json.dumps(apply_plan(plan, auth), ensure_ascii=False))
+            print(json.dumps(apply_plan(plan, auth), ensure_ascii=False), flush=True)
         print('ALTA COMPLETADA. Sin contrasenas, correos, mensajes WhatsApp ni cambios de reglas.')
 
 
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
-        # Upstream errors may include authentication details. Do not print them.
-        print('ALTA INCOMPLETA. Revisar proyecto, cuenta propietaria, permisos y dependencias. '
-              'Las filas claimsVerified=true anteriores si se completaron; no se eliminaron cuentas.', file=sys.stderr)
+    except KeyboardInterrupt:
+        print(json.dumps({'estado': 'INTERRUMPIDO', 'etapa': active_stage,
+                          'detalle': 'Se detuvo por teclado. Revisar filas claimsVerified=true antes de repetir.'}), file=sys.stderr)
+        sys.exit(130)
+    except Exception as error:
+        print(json.dumps(safe_diagnostic(error, active_stage), ensure_ascii=False), file=sys.stderr)
+        print('Las filas claimsVerified=true anteriores si se completaron; no se eliminaron cuentas.', file=sys.stderr)
         sys.exit(1)

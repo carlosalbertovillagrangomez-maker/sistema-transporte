@@ -43,7 +43,11 @@ La opción explícita `--all-current-companies` toma una instantánea de documen
 
 El script no establece contraseñas, no marca correos verificados, no envía correos ni WhatsApps y no cambia reglas o permisos IAM. El token de la sesión del propietario permanece solo en memoria. Los operadores pueden pulsar **Establecer o recuperar mi contraseña** y, tras iniciar sesión, **Enviar correo de verificación** y **Ya verifiqué mi correo**. Estos botones solicitan las operaciones oficiales de Firebase solo por acción del operador. La autorización final exige correo verificado y claims actuales en servidor. No confundir el alta con la activación de mensajería.
 
-Validación del alta: cuatro pruebas unitarias de aislamiento, límites y cambios concurrentes; compatibilidad con Firebase Admin SDK 7.8.0 comprobada con HTTP simulado, sin crear usuarios reales.
+El diagnóstico muestra la etapa y únicamente códigos permitidos: proyecto/cuenta incorrectos, dependencias, red, estado HTTP y códigos canónicos de Google. Nunca imprime el texto original del proveedor, sus cabeceras, URLs, stderr o cuerpos de respuesta. Una interrupción por teclado identifica la etapa sin reintentar. Las llamadas de gcloud tienen un límite de 45 segundos y las consultas de Auth de 30 segundos.
+
+Las solicitudes administrativas con la credencial temporal del propietario indican explícitamente el proyecto de cuota `sistema-transporte-dec9d`, mediante `x-goog-user-project` en REST y `quota_project_id` en el SDK. No cambia IAM ni registra pagos. Referencia oficial: https://docs.cloud.google.com/docs/authentication/rest.
+
+Validación del alta: nueve pruebas unitarias de aislamiento, límites, concurrencia, rechazo previo de otro proyecto/administrador y no divulgación de errores; el flujo completo de dos cuentas y su cabecera de proyecto se comprobó con Firebase Admin SDK 7.8.0 y HTTP simulado, sin crear usuarios reales.
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_whatsapp_operator_provision.py'

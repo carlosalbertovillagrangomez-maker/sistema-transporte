@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import {EVENTS,buildEvents,messageBody,phone,authorized,signatureValid,parseWebhook,mergeStatus,retryAllowed} from '../server/whatsapp/core.js';
+import {EVENTS,buildEvents,hash,messageBody,phone,authorized,signatureValid,parseWebhook,mergeStatus,retryAllowed} from '../server/whatsapp/core.js';
 import {claim,sendOne,processWebhook,routeContext,handleRouteEvent,runScheduled} from '../server/whatsapp/service.js';
 import {config,authenticate} from '../server/whatsapp/store.js';
 import webhook from '../api/whatsapp/webhook.js';
 import {APPROVALS,SETTINGS} from '../server/whatsapp/authorization.js';
 import {prepareWhatsAppApproval} from '../scripts/prepare-whatsapp-approval.mjs';
+import {hasRecipientConsent,readConsent,saveConsent,withdrawConsent} from '../server/whatsapp/consent.js';
 const now=Date.parse('2026-12-13T17:00:00Z');
 const p={passengerName:'Prueba',phone:'6140000000',whatsappOptIn:true,pickupTime:'12:00',stopAddress:'Punto ficticio',stopIndex:0,movementType:'pickup'};
 const company={id:'empresa000001',type:'Empresa',name:'Club',users:[{name:'Prueba',phone:p.phone,whatsappOptIn:true}]};
@@ -39,11 +40,45 @@ const memoryStore=()=>{
 };
 const msg=()=>buildEvents({event:'servicio_programado',route,company,now})[0];
 const approvalFixture={route,company,event:'servicio_programado',recipient:p.phone,approvedBy:'fixture-admin',consentReference:'fixture-proof',consentAt:new Date(now-1000).toISOString(),expiresAt:new Date(now+3600000).toISOString(),independentlyVerified:true,legacyChecked:true};
-async function approve(store){
+const consentFixture={kind:'consent',role:'passenger',phone:p.phone,active:true,at:now-1000,messageId:'wamid.optin',code:'a'.repeat(32)};
+async function approve(store,{recordConsent=true}={}){
  const grant=prepareWhatsAppApproval(approvalFixture,now);
  await store.create(grant.collection,grant.documentId,grant.data);
+ if(recordConsent)await saveConsent(store,consentFixture,now);
  return grant;
 }
+
+test('un check heredado o una aprobación administrativa no sustituyen la confirmación personal',async()=>{
+ const store=memoryStore(),message=msg();
+ await approve(store,{recordConsent:false});
+ assert.equal(await sendOne(store,{live:true},message,company.id,'u',{now,fetcher:()=>assert.fail('no Meta request')}),'unapproved');
+ await saveConsent(store,consentFixture,now);
+ assert.equal(await hasRecipientConsent(store,message),true);
+ assert.equal(await hasRecipientConsent(store,{...message,role:'driver'}),false);
+ assert.equal(await hasRecipientConsent(store,{...message,phone:'526140000099'}),false);
+});
+
+test('solo el remitente confirmado puede vincular la casilla y se respeta el orden de las bajas',async()=>{
+ const store=memoryStore();
+ const details={role:'passenger',code:consentFixture.code,phoneHash:hash(phone(p.phone))};
+ const envelope={object:'whatsapp_business_account',entry:[{id:'waba',changes:[{field:'messages',value:{
+  metadata:{phone_number_id:'number'},messages:[{type:'text',from:phone(p.phone),id:consentFixture.messageId,timestamp:String(consentFixture.at/1000),
+   text:{body:`Acepto recibir avisos operativos de TRIPLOGIX por WhatsApp como pasajero. Código: ${consentFixture.code}`}}],
+ }}]}]};
+ assert.deepEqual(parseWebhook(envelope,'other','number'),[]);
+ await processWebhook(store,parseWebhook(envelope,'waba','number'));
+ assert.deepEqual(await readConsent(store,details),{state:'active'});
+ assert.deepEqual(await readConsent(store,{...details,phoneHash:hash('526140000099')}),{state:'pending'});
+ assert.deepEqual(await withdrawConsent(store,details,now),{state:'inactive'});
+ await saveConsent(store,{...consentFixture,at:now-500,messageId:'wamid.other',code:'b'.repeat(32)},now);
+ assert.deepEqual(await readConsent(store,details),{state:'inactive'});
+ assert.equal(await hasRecipientConsent(store,msg()),false);
+ await saveConsent(store,{...consentFixture,at:now+1000,messageId:'wamid.later',code:'c'.repeat(32)},now+1000);
+ assert.deepEqual(await withdrawConsent(store,details,now+1100),{state:'confirmation_required'});
+ assert.equal(await hasRecipientConsent(store,msg()),true);
+ await processWebhook(store,[{kind:'optout',phone:consentFixture.phone}]);
+ assert.deepEqual(await readConsent(store,details),{state:'inactive'});
+});
 test('el aviso exige consentimiento documentado y autorización del mensaje exacto',async()=>{
  const store=memoryStore(),message=msg(),live={live:true};
  const fetcher=()=>assert.fail('no request to Meta');

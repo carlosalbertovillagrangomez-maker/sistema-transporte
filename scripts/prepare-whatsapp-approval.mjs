@@ -19,7 +19,7 @@ export function prepareWhatsAppApproval(input, now = Date.now()) {
       typeof approvedBy !== 'string' || !approvedBy.trim() || approvedBy.length > 120) {
     throw new Error('Faltan datos verificados o la vigencia es inválida.');
   }
-  const candidates = buildEvents({ event, route, company, driver, now, confirmArrival: confirmArrival === true })
+  const candidates = buildEvents({ event, route, company, driver, now, confirmArrival: confirmArrival === true, requiresProtectedConsent: true })
     .filter(message => message.phone === number);
   if (candidates.length !== 1) throw new Error('El destinatario no tiene un aviso elegible único.');
   const [message] = candidates;

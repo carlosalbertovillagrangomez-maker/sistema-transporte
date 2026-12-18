@@ -10,9 +10,10 @@ const unpack=d=>({...fromFields(d.fields),id:d.name?.split('/').pop(),_updateTim
 export function config(env=process.env){
  return {token:env.WHATSAPP_ACCESS_TOKEN,number:env.WHATSAPP_PHONE_NUMBER_ID,waba:env.WHATSAPP_BUSINESS_ACCOUNT_ID,version:env.WHATSAPP_GRAPH_API_VERSION||env.WHATSAPP_GRAPH_VERSION||'v25.0',appSecret:env.META_APP_SECRET,verifyToken:env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
   credentials:env.FIREBASE_SERVICE_ACCOUNT_JSON,firebaseWif:federationConfig(env),
-  live:env.VERCEL_ENV==='production'&&env.WHATSAPP_LIVE_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true'&&env.WHATSAPP_APPROVAL_RULES_VERIFIED==='true'&&env.WHATSAPP_LEGACY_RECONCILED==='true'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_WEBHOOK_VERIFIED==='true'&&Boolean(env.META_APP_SECRET&&env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
+  live:env.VERCEL_ENV==='production'&&env.WHATSAPP_LIVE_ENABLED==='true'&&env.WHATSAPP_CONSENT_CAPTURE_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true'&&env.WHATSAPP_APPROVAL_RULES_VERIFIED==='true'&&env.WHATSAPP_LEGACY_RECONCILED==='true'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_WEBHOOK_VERIFIED==='true'&&Boolean(env.META_APP_SECRET&&env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
   webhook:env.VERCEL_ENV==='production'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true',
-  receipts:env.VERCEL_ENV==='production'&&env.WHATSAPP_RECEIPTS_ENABLED==='true'};
+  receipts:env.VERCEL_ENV==='production'&&env.WHATSAPP_RECEIPTS_ENABLED==='true',
+  consentCapture:env.VERCEL_ENV==='production'&&env.WHATSAPP_CONSENT_CAPTURE_ENABLED==='true'};
 }
 export const firebaseConfigured=c=>c.firebaseWif?c.firebaseWif.valid:Boolean(c.credentials);
 export function configured(c){return Boolean(c.token&&c.number==='1479658761903037'&&c.waba==='1323577319923956'&&/^v\d+\.\d+$/.test(c.version)&&firebaseConfigured(c));}

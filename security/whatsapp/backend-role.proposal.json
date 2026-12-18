@@ -1,0 +1,12 @@
+{
+  "title":"TRIPLOGIX WhatsApp runtime",
+  "description":"Proposal only; audit existing roles before granting. No user administration, deletion or IAM modification.",
+  "stage":"GA",
+  "includedPermissions":[
+    "datastore.entities.get",
+    "datastore.entities.list",
+    "datastore.entities.create",
+    "datastore.entities.update",
+    "firebaseauth.users.get"
+  ]
+}

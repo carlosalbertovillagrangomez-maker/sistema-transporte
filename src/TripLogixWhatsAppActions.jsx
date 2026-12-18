@@ -1,130 +1,16 @@
-import React, { useMemo, useState } from 'react';
-
-const PUBLIC_CLIENT_URL = 'https://app-cliente-five.vercel.app';
-
-const normalizePoint = (p) => {
-  const lat = Number(p?.lat);
-  const lng = Number(p?.lng ?? p?.lon);
-  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
-};
-
-const countryForRoute = (route) => {
-  const explicit = String(route?.country || route?.clientCountry || route?.pais || '').toLowerCase();
-  if (explicit.includes('colom')) return 'CO';
-  if (explicit.includes('mex')) return 'MX';
-  const p = normalizePoint(route?.startCoords) || normalizePoint(route?.currentLocation);
-  if (p && p.lat >= -5 && p.lat <= 13.8 && p.lng >= -82 && p.lng <= -66) return 'CO';
-  return 'MX';
-};
-
-const normalizeWhatsApp = (raw, country) => {
-  let digits = String(raw || '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00')) digits = digits.slice(2);
-  if (digits.startsWith('52') || digits.startsWith('57')) return digits;
-  if (digits.length === 10) return `${country === 'CO' ? '57' : '52'}${digits}`;
-  return /^\d{11,15}$/.test(digits) ? digits : '';
-};
-
-const getContacts = (route) => {
-  const map = new Map();
-  const add = (name, phone, plannedTime = '') => {
-    const n = String(name || '').trim();
-    const p = String(phone || '').replace(/\D/g, '');
-    if (!n || !p) return;
-    const key = `${n.toLowerCase()}|${p}`;
-    if (!map.has(key)) map.set(key, { name:n, phone:p, plannedTime });
-  };
-
-  (Array.isArray(route?.passengerSchedule) ? route.passengerSchedule : []).forEach(item =>
-    add(item.passengerName || item.name, item.phone || item.whatsapp, item.plannedTime || item.pickupTime || item.dropoffTime)
-  );
-
-  [route?.startCoords, ...(Array.isArray(route?.waypointsData) ? route.waypointsData : []), route?.endCoords]
-    .filter(Boolean)
-    .forEach(point => {
-      add(point.passengerName || point.contact, point.phone || point.whatsapp, point.pickupTime || point.dropoffTime);
-      (Array.isArray(point.passengersSchedule) ? point.passengersSchedule : []).forEach(item =>
-        add(item.passengerName || item.name, item.phone || item.whatsapp, item.plannedTime || item.pickupTime || item.dropoffTime)
-      );
-    });
-
-  return [...map.values()].filter(item => !/oficina central|destino final/i.test(item.name));
-};
-
-export default function TripLogixWhatsAppActions({ route, drivers = [] }) {
-  const [open, setOpen] = useState(false);
-  const contacts = useMemo(() => getContacts(route), [route]);
-  const country = countryForRoute(route);
-  const assignedDriver = drivers.find(driver => driver.id === route?.driverId);
-  const driverPhone = normalizeWhatsApp(route?.driverPhone || assignedDriver?.phone || assignedDriver?.telefono || assignedDriver?.celular, country);
-  if (!route?.id || (contacts.length === 0 && !driverPhone)) return null;
-  const openChat = (contact) => {
-    const phone = normalizeWhatsApp(contact.phone, country);
-    if (!phone) return;
-    const serviceTime = contact.plannedTime || route?.scheduledTime || route?.startTime || '';
-    const message = [
-      `Hola ${contact.name}, tu servicio TripLogix está programado${serviceTime ? ` para las ${serviceTime}` : ''}.`,
-      route?.driver ? `Conductor: ${route.driver}${driverPhone ? ` · Celular: +${driverPhone}` : ''}.` : '',
-      route?.client ? `Servicio: ${route.client}.` : '',
-      `Seguimiento: ${PUBLIC_CLIENT_URL}/?trip=${encodeURIComponent(route.id)}`
-    ].filter(Boolean).join(' ');
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
-  };
-
-  const openDriverChat = () => {
-    if (!driverPhone) return;
-    const message = [
-      `Hola ${route?.driver || assignedDriver?.name || 'conductor'}, tienes un servicio asignado en TripLogix.`,
-      route?.scheduledDate ? `Fecha: ${route.scheduledDate}.` : '',
-      route?.startTime || route?.scheduledTime ? `Hora de inicio: ${route.startTime || route.scheduledTime}.` : '',
-      route?.client ? `Empresa: ${route.client}.` : '',
-      route?.start ? `Origen: ${route.start}.` : '',
-      route?.end ? `Destino: ${route.end}.` : '',
-      'Confirma la ruta con el despachador antes de iniciar.'
-    ].filter(Boolean).join(' ');
-    window.open(`https://wa.me/${driverPhone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
-  };
-
-  return (
-    <>
-      <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }} className="text-emerald-700 bg-emerald-50 px-2 py-1.5 rounded hover:bg-emerald-100 transition text-[9px] font-black uppercase">
-        WhatsApp
-      </button>
-      {open && (
-        <div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-center justify-center p-4" onClick={() => setOpen(false)}>
-          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl p-5" onClick={e => e.stopPropagation()}>
-            <div className="flex justify-between items-center mb-4">
-              <div>
-                <h3 className="font-black text-slate-900">WhatsApp a pasajeros y conductor</h3>
-                <p className="text-xs text-slate-500">El mensaje queda preparado; tú confirmas el envío en WhatsApp.</p>
-              </div>
-              <button onClick={() => setOpen(false)} className="text-slate-400 text-xl">×</button>
-            </div>
-            <div className="space-y-2 max-h-[55vh] overflow-y-auto">
-              {driverPhone && (
-                <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-emerald-900">Conductor: {route.driver || assignedDriver?.name}</p>
-                    <p className="text-xs text-emerald-800">+{driverPhone}</p>
-                  </div>
-                  <button onClick={openDriverChat} className="bg-emerald-700 text-white px-3 py-2 rounded-lg text-xs font-bold shrink-0">Avisar al conductor</button>
-                </div>
-              )}
-              {contacts.length === 0 && <p className="text-xs text-slate-500">No se encontraron celulares de pasajeros para esta ruta.</p>}
-              {contacts.map((contact, i) => (
-                <div key={`${contact.name}-${i}`} className="border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-slate-800 truncate">{contact.name}</p>
-                    <p className="text-xs text-slate-500">{contact.plannedTime ? `Horario: ${contact.plannedTime} · ` : ''}{contact.phone}</p>
-                  </div>
-                  <button onClick={() => openChat(contact)} className="bg-emerald-600 text-white px-3 py-2 rounded-lg text-xs font-bold shrink-0">Abrir WhatsApp</button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
+import React,{useState,useEffect} from 'react';
+import {WhatsAppSecureLogin,whatsappRequest} from './TripLogixWhatsAppAuth.jsx';
+export const eventLabels={servicio_programado:'Servicio programado',conductor_asignado:'Conductor confirmado',conductor_en_camino:'Conductor próximo al punto',conductor_en_punto:'Confirmar llegada al punto',cambio_horario:'Cambio de horario',servicio_cancelado:'Servicio cancelado',ruta_asignada:'Propuesta al conductor',recordatorio_viaje:'Recordatorio de viaje'};
+const labels={processing:'En proceso / verificar',unknown:'Resultado incierto · no repetir automáticamente',accepted:'Aceptado por Meta',sent:'Enviado',delivered:'Entregado',read:'Leído',failed:'Falló entrega',retryable:'Rechazo temporal · reintento limitado',rejected:'Rechazado'};
+export default function TripLogixWhatsAppActions({route}){
+ const [open,setOpen]=useState(false),[event,setEvent]=useState('servicio_programado'),[status,setStatus]=useState(null),[info,setInfo]=useState(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[confirmArrival,setConfirmArrival]=useState(false);
+ useEffect(()=>{if(open)fetch('/api/whatsapp/sync?check=1').then(r=>r.json()).then(setStatus).catch(()=>setMessage('Servidor no disponible.'));},[open]);
+ if(!route?.id)return null;
+ async function request(action){
+  if(action==='send'&&(!info||!window.confirm('¿Enviar este aviso a los destinatarios autorizados? Puede generar cargos de Meta.')))return;
+  setBusy(true);setMessage('');
+  try{const result=await whatsappRequest({action,event,routeId:route.id,confirmArrival});if(action==='inspect')setInfo(result);else{setMessage('Resultado: '+Object.entries(result.results||{}).map(([k,v])=>(labels[k]||k)+': '+v).join(' · '));setInfo(null);}}catch(e){setMessage(e.message);}finally{setBusy(false);}
+ }
+ return <><button type="button" onClick={e=>{e.stopPropagation();setOpen(true);setInfo(null);}} className="text-emerald-700 bg-emerald-50 px-2 py-1.5 rounded text-[10px] font-black">WhatsApp</button>{open&&<div className="fixed inset-0 z-[9999] bg-slate-950/60 flex items-center justify-center p-4" onClick={e=>{e.stopPropagation();setOpen(false);}}><div className="bg-white w-full max-w-xl rounded-2xl p-5 space-y-3 max-h-[90dvh] overflow-auto" onClick={e=>e.stopPropagation()}><div className="flex justify-between"><h3 className="font-black text-lg">Avisos operativos · WhatsApp</h3><button type="button" onClick={()=>setOpen(false)}>Cerrar</button></div><p className="text-sm text-slate-600">{status?.live?'Envío sujeto a permisos, consentimiento y estado del viaje.':'Modo de validación: no se enviarán mensajes ni se consultarán datos reales desde esta integración.'}</p>{status?.live&&<WhatsAppSecureLogin/>}<label className="text-xs font-bold block">Evento<select value={event} onChange={e=>{setEvent(e.target.value);setInfo(null);setConfirmArrival(false);}} className="block w-full rounded border p-2 text-sm">{Object.entries(eventLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>{event==='conductor_en_punto'&&<label className="flex gap-2 text-xs"><input type="checkbox" checked={confirmArrival} onChange={e=>{setConfirmArrival(e.target.checked);setInfo(null);}}/>Confirmo llegada real al punto de recogida. El servidor exige GPS reciente a menos de 100 m.</label>}<div className="flex gap-2"><button disabled={busy||!status?.live} onClick={()=>request('inspect')} className="border rounded px-3 py-2 text-xs font-bold disabled:opacity-40">Consultar elegibilidad e historial</button><button disabled={busy||!status?.live||!info?.eligible} onClick={()=>request('send')} className="bg-emerald-700 text-white rounded px-3 py-2 text-xs font-bold disabled:opacity-40">Enviar aviso</button></div>{info&&<><p className="text-xs font-bold">{info.eligible} destinatarios elegibles (antes de deduplicar).</p>{info.limitReached&&<p className="text-xs">Se muestran hasta 100 registros.</p>}<div className="space-y-1">{info.records.map((r,i)=><div key={i} className="border rounded p-2 text-xs"><b>{eventLabels[r.event]} · ••••{r.recipientSuffix}</b><p>{labels[r.status]||r.status} · intentos {r.attempts}{r.errorCode?' · código '+r.errorCode:''}</p><p>{r.readAt||r.deliveredAt||r.sentAt||r.acceptedAt||r.createdAt}</p></div>)}</div></>}{message&&<p role="status" className="text-sm">{message}</p>}</div></div>}</>;
 }
+

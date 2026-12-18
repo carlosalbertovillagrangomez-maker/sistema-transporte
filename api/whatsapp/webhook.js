@@ -38,7 +38,7 @@ export default {async fetch(request){
    return new Response('Test acknowledged',{status:200,headers:{'Cache-Control':'no-store'}});
   }
  }
- if(!c.webhook||!configured(c))return new Response('Unavailable',{status:503});
+ if((!c.webhook&&!c.receipts)||!configured(c))return new Response('Unavailable',{status:503});
  try{
   const body=JSON.parse(raw.toString('utf8'));
   const events=parseWebhook(body,c.waba,c.number);

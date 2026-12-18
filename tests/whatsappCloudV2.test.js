@@ -143,6 +143,30 @@ test('la muestra firmada de Meta se confirma en producción sin habilitar evento
   assert.equal((await post([change])).status,503);
  }finally{for(const k of keys){if(backup[k]===undefined)delete process.env[k];else process.env[k]=backup[k];}}
 });
+test('recibir eventos de la cuenta comercial no habilita los envíos',async()=>{
+ const settings={VERCEL_ENV:'production',WHATSAPP_ACCESS_TOKEN:'fixture-token',WHATSAPP_PHONE_NUMBER_ID:'1479658761903037',
+  WHATSAPP_BUSINESS_ACCOUNT_ID:'1323577319923956',WHATSAPP_GRAPH_API_VERSION:'v27.0',FIREBASE_SERVICE_ACCOUNT_JSON:'fixture-only',
+  META_APP_SECRET:'fixture-app-secret',WHATSAPP_RECEIPTS_ENABLED:'true',WHATSAPP_WEBHOOK_ENABLED:'false',WHATSAPP_LIVE_ENABLED:'true'};
+ const backup=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,settings);
+  const actual=config(process.env);
+  assert.equal(actual.receipts,true);
+  assert.equal(actual.live,false);
+  const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:settings.WHATSAPP_BUSINESS_ACCOUNT_ID,
+   changes:[{field:'messages',value:{metadata:{phone_number_id:settings.WHATSAPP_PHONE_NUMBER_ID},statuses:[]}}]}]});
+  const signature='sha256='+crypto.createHmac('sha256',settings.META_APP_SECRET).update(body).digest('hex');
+  const post=headers=>webhook.fetch(new Request('https://example.invalid/api/whatsapp/webhook',{method:'POST',headers,body}));
+  assert.equal((await post({})).status,403);
+  assert.equal((await post({'x-hub-signature-256':signature})).status,200);
+  process.env.VERCEL_ENV='preview';
+  assert.equal((await post({'x-hub-signature-256':signature})).status,503);
+ }finally{
+  for(const [key,value] of Object.entries(backup)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});
 test('5xx ambiguo no reintenta y automatización está cerrada',async()=>{
  const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};
  await approve(s);

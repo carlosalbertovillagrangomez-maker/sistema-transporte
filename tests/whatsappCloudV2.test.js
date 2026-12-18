@@ -83,6 +83,26 @@ test('webhook HTTP challenge, bytes firmados y bloqueo de escrituras Preview',as
   r=await webhook.fetch(new Request(url,{method:'POST',headers:{'x-hub-signature-256':sig},body:raw}));assert.equal(r.status,503);
  }finally{for(const k of keys){if(backup[k]===undefined)delete process.env[k];else process.env[k]=backup[k];}}
 });
+test('la muestra firmada de Meta se confirma en producción sin habilitar eventos operativos',async()=>{
+ const keys=['META_APP_SECRET','VERCEL_ENV','WHATSAPP_PHONE_NUMBER_ID','WHATSAPP_WEBHOOK_ENABLED'];
+ const backup=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ try{
+  Object.assign(process.env,{META_APP_SECRET:'fixture-app-secret',VERCEL_ENV:'production',WHATSAPP_PHONE_NUMBER_ID:'678987678',WHATSAPP_WEBHOOK_ENABLED:'false'});
+  const change={field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:'123456123'}}};
+  const post=async(changes,signed=true)=>{
+   const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:'0',changes}]});
+   const signature='sha256='+crypto.createHmac('sha256','fixture-app-secret').update(body).digest('hex');
+   return webhook.fetch(new Request('https://example.invalid/api/whatsapp/webhook',{method:'POST',headers:signed?{'x-hub-signature-256':signature}:{},body}));
+  };
+  assert.equal((await post([change],false)).status,403);
+  assert.equal((await post([change,change])).status,503);
+  assert.equal((await post([{...change,value:{...change.value,metadata:{phone_number_id:'678987678'}}}])).status,503);
+  const sample=await post([change]);
+  assert.equal(sample.status,200);assert.equal(await sample.text(),'Test acknowledged');
+  process.env.VERCEL_ENV='preview';
+  assert.equal((await post([change])).status,503);
+ }finally{for(const k of keys){if(backup[k]===undefined)delete process.env[k];else process.env[k]=backup[k];}}
+});
 test('5xx ambiguo no reintenta y automatización está cerrada',async()=>{
  const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};
  assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>new Response(JSON.stringify({error:{code:131000}}),{status:500})}),'unknown');

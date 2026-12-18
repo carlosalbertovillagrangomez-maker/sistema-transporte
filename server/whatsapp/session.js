@@ -1,7 +1,8 @@
 import {config,firebaseConfigured,createStore,authenticate} from './store.js';
+import {readRouteHistory,routeIdValid} from './service.js';
 
-// Read-only identity check. Never loads routes, consent, ledger or Meta.
-export function sessionHandler(dependencies={}){
+// Read-only identity and history requests. Never loads routes, consent or Meta.
+export function sessionHandler(dependencies={}, {history=false}={}){
  return async function(req,res){
   res.setHeader('Cache-Control','no-store');
   const env=dependencies.env||process.env,c=config(env);
@@ -16,12 +17,19 @@ export function sessionHandler(dependencies={}){
     return store.account(uid);
    };
    const claims=await (dependencies.authenticate||authenticate)(header,{account});
-   const companies=new Set((claims.triplogixCompanyIds||[]).filter(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{10,128}$/.test(id)));
+   const companies=new Set((claims.triplogixCompanyIds||[]).filter(routeIdValid));
    if(!companies.size)return res.status(403).json({error:'Tu cuenta no tiene empresas autorizadas.'});
+   if(history){
+    let body;
+    try{body=typeof req.body==='string'?JSON.parse(req.body):req.body;}
+    catch{return res.status(400).json({error:'Solicitud no válida.'});}
+    if(body?.action!=='history'||!routeIdValid(body?.routeId))return res.status(400).json({error:'Solicitud no válida.'});
+    return res.status(200).json(await readRouteHistory(store,{...claims,triplogixCompanyIds:[...companies]},body.routeId));
+   }
    return res.status(200).json({verified:true,role:'dispatcher',companyCount:companies.size});
   }catch(e){
    const status=[401,403,503].includes(e.status)?e.status:503;
-   return res.status(status).json({error:status===401?'Sesión inválida o correo sin verificar.':status===403?'No tienes autorización de WhatsApp.':'No se pudo comprobar el acceso.'});
+   return res.status(status).json({error:status===401?'Sesión inválida o correo sin verificar.':status===403?'No tienes autorización de WhatsApp.':history?'No se pudo consultar el historial.':'No se pudo comprobar el acceso.'});
   }
  };
 }

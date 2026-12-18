@@ -6,7 +6,8 @@ export async function whatsappRequest(body){
  if(!user)throw new Error('Inicia sesión segura de WhatsApp.');
  await reload(user);
  if(!user.emailVerified)throw new Error('Verifica tu correo antes de utilizar WhatsApp.');
- const r=await fetch('/api/whatsapp/sync',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body)});
+ const endpoint=body.action==='history'?'/api/whatsapp/sync?history=1':'/api/whatsapp/sync';
+ const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body)});
  const data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo consultar WhatsApp.');return data;
 }
 export function WhatsAppSecureLogin({allowEnrollment=false}){

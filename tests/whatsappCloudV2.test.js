@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import {EVENTS,buildEvents,messageBody,phone,authorized,signatureValid,parseWebhook,mergeStatus,retryAllowed} from '../server/whatsapp/core.js';
+import {EVENTS,buildEvents,hash,messageBody,phone,authorized,signatureValid,parseWebhook,mergeStatus,retryAllowed} from '../server/whatsapp/core.js';
 import {claim,sendOne,processWebhook,routeContext,handleRouteEvent,runScheduled} from '../server/whatsapp/service.js';
 import {config,authenticate} from '../server/whatsapp/store.js';
 import webhook from '../api/whatsapp/webhook.js';
+import {APPROVALS,SETTINGS} from '../server/whatsapp/authorization.js';
+import {prepareWhatsAppApproval} from '../scripts/prepare-whatsapp-approval.mjs';
+import {hasRecipientConsent,readConsent,saveConsent,withdrawConsent} from '../server/whatsapp/consent.js';
 const now=Date.parse('2026-12-13T17:00:00Z');
 const p={passengerName:'Prueba',phone:'6140000000',whatsappOptIn:true,pickupTime:'12:00',stopAddress:'Punto ficticio',stopIndex:0,movementType:'pickup'};
 const company={id:'empresa000001',type:'Empresa',name:'Club',users:[{name:'Prueba',phone:p.phone,whatsappOptIn:true}]};
@@ -36,12 +39,84 @@ const memoryStore=()=>{
  return {get:async(c,id)=>db.has(key(c,id))?structuredClone(db.get(key(c,id))):null,create:async(c,id,d)=>{if(db.has(key(c,id)))return false;db.set(key(c,id),{...d,id,_updateTime:String(++rev)});return true;},cas:async(c,row,d)=>{if(db.get(key(c,row.id))?._updateTime!==row._updateTime)return false;db.set(key(c,row.id),{...d,id:row.id,_updateTime:String(++rev)});return true;},query:async(c,f,v)=>[...db].filter(([k,d])=>k.startsWith(c+'/')&&d[f]===v).map(([,d])=>structuredClone(d))};
 };
 const msg=()=>buildEvents({event:'servicio_programado',route,company,now})[0];
+const approvalFixture={route,company,event:'servicio_programado',recipient:p.phone,approvedBy:'fixture-admin',consentReference:'fixture-proof',consentAt:new Date(now-1000).toISOString(),expiresAt:new Date(now+3600000).toISOString(),independentlyVerified:true,legacyChecked:true};
+const consentFixture={kind:'consent',role:'passenger',phone:p.phone,active:true,at:now-1000,messageId:'wamid.optin',code:'a'.repeat(32)};
+async function approve(store,{recordConsent=true}={}){
+ const grant=prepareWhatsAppApproval(approvalFixture,now);
+ await store.create(grant.collection,grant.documentId,grant.data);
+ if(recordConsent)await saveConsent(store,consentFixture,now);
+ return grant;
+}
+
+test('un check heredado o una aprobación administrativa no sustituyen la confirmación personal',async()=>{
+ const store=memoryStore(),message=msg();
+ await approve(store,{recordConsent:false});
+ assert.equal(await sendOne(store,{live:true},message,company.id,'u',{now,fetcher:()=>assert.fail('no Meta request')}),'unapproved');
+ await saveConsent(store,consentFixture,now);
+ assert.equal(await hasRecipientConsent(store,message),true);
+ assert.equal(await hasRecipientConsent(store,{...message,role:'driver'}),false);
+ assert.equal(await hasRecipientConsent(store,{...message,phone:'526140000099'}),false);
+});
+
+test('solo el remitente confirmado puede vincular la casilla y se respeta el orden de las bajas',async()=>{
+ const store=memoryStore();
+ const details={role:'passenger',code:consentFixture.code,phoneHash:hash(phone(p.phone))};
+ const envelope={object:'whatsapp_business_account',entry:[{id:'waba',changes:[{field:'messages',value:{
+  metadata:{phone_number_id:'number'},messages:[{type:'text',from:phone(p.phone),id:consentFixture.messageId,timestamp:String(consentFixture.at/1000),
+   text:{body:`Acepto recibir avisos operativos de TRIPLOGIX por WhatsApp como pasajero. Código: ${consentFixture.code}`}}],
+ }}]}]};
+ assert.deepEqual(parseWebhook(envelope,'other','number'),[]);
+ await processWebhook(store,parseWebhook(envelope,'waba','number'));
+ assert.deepEqual(await readConsent(store,details),{state:'active'});
+ assert.deepEqual(await readConsent(store,{...details,phoneHash:hash('526140000099')}),{state:'pending'});
+ assert.deepEqual(await withdrawConsent(store,details,now),{state:'inactive'});
+ await saveConsent(store,{...consentFixture,at:now-500,messageId:'wamid.other',code:'b'.repeat(32)},now);
+ assert.deepEqual(await readConsent(store,details),{state:'inactive'});
+ assert.equal(await hasRecipientConsent(store,msg()),false);
+ await saveConsent(store,{...consentFixture,at:now+1000,messageId:'wamid.later',code:'c'.repeat(32)},now+1000);
+ assert.deepEqual(await withdrawConsent(store,details,now+1100),{state:'confirmation_required'});
+ assert.equal(await hasRecipientConsent(store,msg()),true);
+ await processWebhook(store,[{kind:'optout',phone:consentFixture.phone}]);
+ assert.deepEqual(await readConsent(store,details),{state:'inactive'});
+});
+test('el aviso exige consentimiento documentado y autorización del mensaje exacto',async()=>{
+ const store=memoryStore(),message=msg(),live={live:true};
+ const fetcher=()=>assert.fail('no request to Meta');
+ assert.throws(()=>prepareWhatsAppApproval({...approvalFixture,independentlyVerified:false},now));
+ assert.throws(()=>prepareWhatsAppApproval({...approvalFixture,legacyChecked:false},now));
+ assert.equal(await sendOne(store,live,message,company.id,'u',{now,fetcher}),'unapproved');
+ const grant=await approve(store);
+ for(const [changed,owner,time] of [
+  [{...message,phone:'526140000002'},company.id,now],
+  [{...message,parameters:['Cambio',...message.parameters.slice(1)]},company.id,now],
+  [message,'different-company',now],
+  [message,company.id,now+3600000],
+ ])assert.equal(await sendOne(store,live,changed,owner,'u',{now:time,fetcher}),'unapproved');
+ const row=await store.get(APPROVALS,grant.documentId);
+ await store.cas(APPROVALS,row,{...row,status:'revoked'});
+ assert.equal(await sendOne(store,live,message,company.id,'u',{now,fetcher}),'unapproved');
+ assert.equal(await store.get('whatsappEnviosV2',message.id),null);
+});
+
+test('la configuración pública antigua no habilita envíos',async()=>{
+ const store=memoryStore();
+ await store.create('rutas',route.id,route);
+ await store.create('clientes',company.id,company);
+ await store.create('integraciones','whatsapp',{enabled:true});
+ await approve(store);
+ const claims={sub:'u',triplogixRole:'dispatcher',triplogixCompanyIds:[company.id]};
+ const request={routeId:route.id,event:'servicio_programado',action:'send'};
+ const options={now,fetcher:async()=>new Response(JSON.stringify({messages:[{id:'wamid.fixture'}]}))};
+ await assert.rejects(handleRouteEvent(store,{live:true},claims,request,options),{status:409});
+ await store.create(SETTINGS,'whatsapp',{enabled:true});
+ assert.equal((await handleRouteEvent(store,{live:true},claims,request,options)).results.accepted,1);
+});
 test('claim atómico y deduplicación ante varios operadores',async()=>{const s=memoryStore(),m=msg();const results=await Promise.all([claim(s,m,company.id,'a',now),claim(s,m,company.id,'b',now)]);assert.equal(results.filter(Boolean).length,1);});
-test('aceptación no es envío, webhook fuera de orden y duplicado no degradan',async()=>{const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};let calls=0;const fetcher=async()=>{calls++;return new Response(JSON.stringify({messages:[{id:'wamid.test'}]}),{status:200});};assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher}),'accepted');assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher}),'duplicate');assert.equal(calls,1);const at=new Date(now).toISOString();await processWebhook(s,[{kind:'status',id:m.id,wamid:'wamid.test',status:'read',at},{kind:'status',id:m.id,wamid:'wamid.test',status:'sent',at},{kind:'status',id:m.id,wamid:'wamid.test',status:'read',at}]);assert.equal((await s.get('whatsappEnviosV2',m.id)).status,'read');});
-test('timeout incierto no reenvía y reintento 429 es acotado',async()=>{const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('timeout');}}),'unknown');assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('should not call');}}),'duplicate');const s2=memoryStore(),fetcher=async()=>new Response(JSON.stringify({error:{code:130429}}),{status:429});assert.equal(await sendOne(s2,c,m,company.id,'a',{now,fetcher}),'retryable');assert.equal(await sendOne(s2,c,m,company.id,'a',{now,fetcher}),'duplicate');assert.equal(await sendOne(s2,c,m,company.id,'a',{now:now+60001,fetcher}),'retryable');assert.equal(await sendOne(s2,c,m,company.id,'a',{now:now+180002,fetcher}),'rejected');});
+test('aceptación no es envío, webhook fuera de orden y duplicado no degradan',async()=>{const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};await approve(s);let calls=0;const fetcher=async()=>{calls++;return new Response(JSON.stringify({messages:[{id:'wamid.test'}]}),{status:200});};assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher}),'accepted');assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher}),'duplicate');assert.equal(calls,1);const at=new Date(now).toISOString();await processWebhook(s,[{kind:'status',id:m.id,wamid:'wamid.test',status:'read',at},{kind:'status',id:m.id,wamid:'wamid.test',status:'sent',at},{kind:'status',id:m.id,wamid:'wamid.test',status:'read',at}]);assert.equal((await s.get('whatsappEnviosV2',m.id)).status,'read');});
+test('timeout incierto no reenvía y reintento 429 es acotado',async()=>{const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};await approve(s);assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('timeout');}}),'unknown');assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('should not call');}}),'duplicate');const s2=memoryStore(),fetcher=async()=>new Response(JSON.stringify({error:{code:130429}}),{status:429});await approve(s2);assert.equal(await sendOne(s2,c,m,company.id,'a',{now,fetcher}),'retryable');assert.equal(await sendOne(s2,c,m,company.id,'a',{now,fetcher}),'duplicate');assert.equal(await sendOne(s2,c,m,company.id,'a',{now:now+60001,fetcher}),'retryable');assert.equal(await sendOne(s2,c,m,company.id,'a',{now:now+180002,fetcher}),'rejected');});
 test('firma exige bytes exactos y cuenta/número correctos',()=>{const raw=Buffer.from('{"a":1}'),secret='test-secret',sig='sha256='+crypto.createHmac('sha256',secret).update(raw).digest('hex');assert.equal(signatureValid(raw,sig,secret),true);assert.equal(signatureValid(Buffer.from('{"a": 1}'),sig,secret),false);assert.equal(signatureValid(raw,sig,''),false);const b={object:'whatsapp_business_account',entry:[{id:'w',changes:[{field:'messages',value:{metadata:{phone_number_id:'p'},statuses:[{id:'wamid.test',status:'sent',timestamp:'1797181200'}]}}]}]};assert.equal(parseWebhook(b,'w','p').length,1);assert.equal(parseWebhook(b,'other','p').length,0);});
 test('baja firmada persiste y bloquea solicitud posterior',async()=>{const s=memoryStore(),m=msg();await processWebhook(s,[{kind:'optout',phone:m.phone}]);assert.equal(await sendOne(s,{live:true},m,company.id,'a',{now,fetcher:async()=>{throw Error('no call');}}),'optout');});
-test('autorización de empresa real y bloqueo Preview',async()=>{const s=memoryStore();await s.create('rutas',route.id,route);await s.create('clientes',company.id,company);await assert.rejects(routeContext(s,{triplogixRole:'dispatcher',triplogixCompanyIds:['another']},route.id),/fuera/);const claims={sub:'u',triplogixRole:'dispatcher',triplogixCompanyIds:[company.id]};const r=await handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'inspect'},{now});assert.equal(r.eligible,1);await assert.rejects(handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'send'},{now}),/desactivados/);assert.equal(config({VERCEL_ENV:'preview',WHATSAPP_LIVE_ENABLED:'true',WHATSAPP_DATA_SECURITY_VERIFIED:'true',WHATSAPP_LEGACY_RECONCILED:'true'}).live,false);});
+test('autorización de empresa real y bloqueo Preview',async()=>{const s=memoryStore();await s.create('rutas',route.id,route);await s.create('clientes',company.id,company);await approve(s);await assert.rejects(routeContext(s,{triplogixRole:'dispatcher',triplogixCompanyIds:['another']},route.id),/fuera/);const claims={sub:'u',triplogixRole:'dispatcher',triplogixCompanyIds:[company.id]};const r=await handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'inspect'},{now});assert.equal(r.eligible,1);await assert.rejects(handleRouteEvent(s,{live:false},claims,{routeId:route.id,event:'servicio_programado',action:'send'},{now}),/desactivados/);assert.equal(config({VERCEL_ENV:'preview',WHATSAPP_LIVE_ENABLED:'true',WHATSAPP_DATA_SECURITY_VERIFIED:'true',WHATSAPP_LEGACY_RECONCILED:'true'}).live,false);});
 
 test('JWT firmado, claims actuales, expiración y revocación',async()=>{
  const {privateKey,publicKey}=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
@@ -103,8 +178,33 @@ test('la muestra firmada de Meta se confirma en producción sin habilitar evento
   assert.equal((await post([change])).status,503);
  }finally{for(const k of keys){if(backup[k]===undefined)delete process.env[k];else process.env[k]=backup[k];}}
 });
+test('recibir eventos de la cuenta comercial no habilita los envíos',async()=>{
+ const settings={VERCEL_ENV:'production',WHATSAPP_ACCESS_TOKEN:'fixture-token',WHATSAPP_PHONE_NUMBER_ID:'1479658761903037',
+  WHATSAPP_BUSINESS_ACCOUNT_ID:'1323577319923956',WHATSAPP_GRAPH_API_VERSION:'v27.0',FIREBASE_SERVICE_ACCOUNT_JSON:'fixture-only',
+  META_APP_SECRET:'fixture-app-secret',WHATSAPP_RECEIPTS_ENABLED:'true',WHATSAPP_WEBHOOK_ENABLED:'false',WHATSAPP_LIVE_ENABLED:'true'};
+ const backup=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,settings);
+  const actual=config(process.env);
+  assert.equal(actual.receipts,true);
+  assert.equal(actual.live,false);
+  const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:settings.WHATSAPP_BUSINESS_ACCOUNT_ID,
+   changes:[{field:'messages',value:{metadata:{phone_number_id:settings.WHATSAPP_PHONE_NUMBER_ID},statuses:[]}}]}]});
+  const signature='sha256='+crypto.createHmac('sha256',settings.META_APP_SECRET).update(body).digest('hex');
+  const post=headers=>webhook.fetch(new Request('https://example.invalid/api/whatsapp/webhook',{method:'POST',headers,body}));
+  assert.equal((await post({})).status,403);
+  assert.equal((await post({'x-hub-signature-256':signature})).status,200);
+  process.env.VERCEL_ENV='preview';
+  assert.equal((await post({'x-hub-signature-256':signature})).status,503);
+ }finally{
+  for(const [key,value] of Object.entries(backup)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});
 test('5xx ambiguo no reintenta y automatización está cerrada',async()=>{
  const s=memoryStore(),m=msg(),c={live:true,version:'v27.0',number:'123',token:'test'};
+ await approve(s);
  assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>new Response(JSON.stringify({error:{code:131000}}),{status:500})}),'unknown');
  assert.equal(await sendOne(s,c,m,company.id,'a',{now,fetcher:async()=>{throw Error('must not resend');}}),'duplicate');
  assert.deepEqual(await runScheduled(s,{live:false},{WHATSAPP_AUTOMATION_ENABLED:'true'},{now}),{status:'disabled',sent:0});

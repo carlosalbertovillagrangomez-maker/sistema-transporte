@@ -10,8 +10,10 @@ const unpack=d=>({...fromFields(d.fields),id:d.name?.split('/').pop(),_updateTim
 export function config(env=process.env){
  return {token:env.WHATSAPP_ACCESS_TOKEN,number:env.WHATSAPP_PHONE_NUMBER_ID,waba:env.WHATSAPP_BUSINESS_ACCOUNT_ID,version:env.WHATSAPP_GRAPH_API_VERSION||env.WHATSAPP_GRAPH_VERSION||'v25.0',appSecret:env.META_APP_SECRET,verifyToken:env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
   credentials:env.FIREBASE_SERVICE_ACCOUNT_JSON,firebaseWif:federationConfig(env),
-  live:env.VERCEL_ENV==='production'&&env.WHATSAPP_LIVE_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true'&&env.WHATSAPP_LEGACY_RECONCILED==='true'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_WEBHOOK_VERIFIED==='true'&&Boolean(env.META_APP_SECRET&&env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
-  webhook:env.VERCEL_ENV==='production'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true'};
+  live:env.VERCEL_ENV==='production'&&env.WHATSAPP_LIVE_ENABLED==='true'&&env.WHATSAPP_CONSENT_CAPTURE_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true'&&env.WHATSAPP_APPROVAL_RULES_VERIFIED==='true'&&env.WHATSAPP_LEGACY_RECONCILED==='true'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_WEBHOOK_VERIFIED==='true'&&Boolean(env.META_APP_SECRET&&env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
+  webhook:env.VERCEL_ENV==='production'&&env.WHATSAPP_WEBHOOK_ENABLED==='true'&&env.WHATSAPP_DATA_SECURITY_VERIFIED==='true',
+  receipts:env.VERCEL_ENV==='production'&&env.WHATSAPP_RECEIPTS_ENABLED==='true',
+  consentCapture:env.VERCEL_ENV==='production'&&env.WHATSAPP_CONSENT_CAPTURE_ENABLED==='true'};
 }
 export const firebaseConfigured=c=>c.firebaseWif?c.firebaseWif.valid:Boolean(c.credentials);
 export function configured(c){return Boolean(c.token&&c.number==='1479658761903037'&&c.waba==='1323577319923956'&&/^v\d+\.\d+$/.test(c.version)&&firebaseConfigured(c));}
@@ -29,15 +31,36 @@ export async function createStore(c,fetcher=fetch){
  const a=await auth.json().catch(()=>({}));if(!auth.ok||!a.access_token)throw error(503,'Firebase OAuth no disponible.');
  accessToken=a.access_token;
  }
- const root='https://firestore.googleapis.com/v1/projects/'+project+'/databases/(default)/documents';
+ const documents='projects/'+project+'/databases/(default)/documents';
+ const root='https://firestore.googleapis.com/v1/'+documents;
  async function call(url,options={}){
   const r=await fetcher(url,{...options,headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},signal:AbortSignal.timeout(10000)});
-  const data=await r.json().catch(()=>({}));if(!r.ok)throw error(r.status,'Operación de almacenamiento no disponible.');return data;
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok){
+   const failure=error(r.status,'Operación de almacenamiento no disponible.');
+   if(data.error?.status==='FAILED_PRECONDITION')failure.preconditionFailed=true;
+   throw failure;
+  }
+  return data;
  }
  const path=(col,id)=>root+'/'+col+'/'+encodeURIComponent(id);
  const get=async(col,id)=>{try{return unpack(await call(path(col,id)));}catch(e){if(e.status===404)return null;throw e;}};
  const create=async(col,id,data)=>{try{await call(root+'/'+col+'?documentId='+encodeURIComponent(id),{method:'POST',body:JSON.stringify({fields:toFields(data)})});return true;}catch(e){if(e.status===409)return false;throw e;}};
- const cas=async(col,row,data)=>{const {_updateTime,id,...safe}=data;try{await call(path(col,row.id)+'?currentDocument.updateTime='+encodeURIComponent(row._updateTime),{method:'PATCH',body:JSON.stringify({fields:toFields(safe)})});return true;}catch(e){if([409,412,400].includes(e.status))return false;throw e;}};
+ const cas=async(col,row,data)=>{
+  if(typeof row._updateTime!=='string'||!row._updateTime)throw error(503,'Versión del documento no disponible.');
+  const {_updateTime,id,...safe}=data;
+  const write={
+   update:{name:documents+'/'+col+'/'+row.id,fields:toFields(safe)},
+   currentDocument:{updateTime:row._updateTime},
+  };
+  try{
+   await call(root+':commit',{method:'POST',body:JSON.stringify({writes:[write]})});
+   return true;
+  }catch(e){
+   if([409,412].includes(e.status)||e.preconditionFailed)return false;
+   throw e;
+  }
+ };
  const query=async(col,field,value,limit=100)=>(await call(root+':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:{from:[{collectionId:col}],where:{fieldFilter:{field:{fieldPath:field},op:'EQUAL',value:encode(value)}},limit}})})).filter(x=>x.document).map(x=>unpack(x.document));
  const account=async uid=>{
   const result=await call('https://identitytoolkit.googleapis.com/v1/projects/'+project+'/accounts:lookup',{method:'POST',body:JSON.stringify({localId:[uid]})});

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {parseConsentText} from './consent-protocol.js';
 export const EVENTS=Object.freeze({
  servicio_programado:{template:'triplogix_servicio_programado',role:'passenger',count:4},
  conductor_asignado:{template:'triplogix_conductor_asignado',role:'passenger',count:5},
@@ -15,7 +16,8 @@ export const clean=v=>typeof v==='string'?v.trim().replace(/\s+/g,' '):'';
 const norm=v=>clean(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 export const phone=v=>{let s=String(v||'').replace(/\D/g,'');if(s.startsWith('00'))s=s.slice(2);if(/^521\d{10}$/.test(s))s='52'+s.slice(3);if(/^\d{10}$/.test(s))s='52'+s;return /^52\d{10}$/.test(s)?s:'';};
 const numberOf=p=>phone(p?.phone||p?.whatsapp||p?.contactPhone||p?.telefono||p?.celular);
-export const optedIn=p=>p?.whatsappOptIn===true&&p?.whatsappOptOut!==true&&!p?.whatsappRevokedAt;
+const optedOut=p=>p?.whatsappOptOut===true||Boolean(p?.whatsappRevokedAt);
+export const optedIn=p=>p?.whatsappOptIn===true&&!optedOut(p);
 export const authorized=(claims,companyId)=>claims?.triplogixRole==='dispatcher'&&Array.isArray(claims.triplogixCompanyIds)&&claims.triplogixCompanyIds.includes(companyId);
 const isTime=v=>/^([01]\d|2[0-3]):[0-5]\d$/.test(v||'');
 const dateText=v=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(v||''))return '';const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v?v.split('-').reverse().join('/'):'';};
@@ -32,15 +34,15 @@ const pickup=(r,p)=>{
  if(d==='ida'||d==='entrada'||p.movementType==='pickup')return {time:p.pickupTime||p.plannedTime,address:p.stopAddress,index:p.stopIndex};
  return {time:p.pickupTime,address:p.stopAddress,index:p.stopIndex};
 };
-export function passengers(route,company){
+export function passengers(route,company,requiresProtectedConsent=false){
  const users=Array.isArray(company?.users)?company.users:[];
  const rows=manifest(route);
  const result=[];
  for(const p of rows){
   const name=clean(p.passengerName||p.name),n=numberOf(p);
-  if(!name||!n||!optedIn(p))continue;
+  if(!name||!n||(requiresProtectedConsent?optedOut(p):!optedIn(p)))continue;
   const matches=users.filter(u=>norm(u.name)===norm(name)&&numberOf(u)===n);
-  if(matches.length!==1||!optedIn(matches[0]))continue;
+  if(matches.length!==1||(requiresProtectedConsent?optedOut(matches[0]):!optedIn(matches[0])))continue;
   if(users.filter(u=>numberOf(u)===n).length!==1||rows.filter(u=>numberOf(u)===n&&norm(u.passengerName||u.name)!==norm(name)).length)continue;
   if(!result.some(x=>x.phone===n))result.push({...p,name,phone:n,...pickup(route,p)});
  }
@@ -48,7 +50,7 @@ export function passengers(route,company){
 }
 const coord=p=>{const a=p?.lat,b=p?.lng??p?.lon;return a!=null&&b!=null&&a!==''&&b!==''&&Number.isFinite(Number(a))&&Number.isFinite(Number(b))&&Math.abs(Number(a))<=90&&Math.abs(Number(b))<=180?[Number(a),Number(b)]:null;};
 const distance=(a,b)=>{a=coord(a);b=coord(b);if(!a||!b)return Infinity;const rad=n=>n*Math.PI/180;const x=Math.sin(rad(b[0]-a[0])/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;return 12742000*Math.asin(Math.sqrt(Math.min(1,x)));};
-export function buildEvents({event,route,company,driver,now=Date.now(),confirmArrival=false}){
+export function buildEvents({event,route,company,driver,now=Date.now(),confirmArrival=false,requiresProtectedConsent=false}){
  const spec=EVENTS[event];if(!spec)throw new Error('Evento no permitido.');
  const r=route||{},date=routeDate(r),d=dateText(date),start=r.startTime||r.scheduledTime;
  const country=norm(r.serviceCountry||r.country||'mx');
@@ -67,11 +69,11 @@ export function buildEvents({event,route,company,driver,now=Date.now(),confirmAr
  };
  if(event==='ruta_asignada'){
    const offerAt=r.ofertaTiempo||r.assignmentRequestedAt;
-   if(pending&&offer&&driver?.id===r.ofertaPara&&optedIn(driver)&&numberOf(driver)&&eligibleFuture&&fresh(offerAt,now,86400000))
+   if(pending&&offer&&driver?.id===r.ofertaPara&&(requiresProtectedConsent?!optedOut(driver):optedIn(driver))&&numberOf(driver)&&eligibleFuture&&fresh(offerAt,now,86400000))
       add({phone:numberOf(driver)},[clean(driver.name),d,start],JSON.stringify([r.ofertaPara,offerAt]));
    return result;
  }
- for(const p of passengers(r,company)){
+ for(const p of passengers(r,company,requiresProtectedConsent)){
    const time=p.time,point=clean(p.address),delta=minutesTo(date,time,now);
    const future=Number.isFinite(delta)&&delta>=0&&delta<=30*1440;
    const version=JSON.stringify([date,time,point]);
@@ -141,8 +143,11 @@ export function parseWebhook(body,waba,number){
     events.push({kind:'status',id:/^[a-f0-9]{64}$/.test(s.biz_opaque_callback_data||'')?s.biz_opaque_callback_data:'',wamid:s.id,status:s.status,at:at.toISOString(),errorCode:s.errors?.[0]?.code??null});
    }
    for(const m of v.messages||[]){
-    if(m.type==='text'&&['stop','baja','cancelar','no mas','no más','unsubscribe'].includes(clean(m.text?.body).toLowerCase())&&phone(m.from))
-      events.push({kind:'optout',phone:phone(m.from)});
+    const from=phone(m.from);
+    if(m.type!=='text'||!from)continue;
+    const consent=parseConsentText(m.text?.body);
+    if(consent)events.push({kind:'consent',...consent,phone:from,messageId:m.id,at:Number(m.timestamp)*1000});
+    else if(['stop','baja','cancelar','no mas','no más','unsubscribe'].includes(clean(m.text?.body).toLowerCase()))events.push({kind:'optout',phone:from});
    }
   }
  }

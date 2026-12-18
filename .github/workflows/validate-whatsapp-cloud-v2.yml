@@ -1,7 +1,7 @@
 name: Validar WhatsApp Cloud v2
 on:
   push:
-    branches: [feature/whatsapp-cloud-v2-2026-12-13, feature/whatsapp-production-ready-2026-12-13, feature/whatsapp-cloud-final-2026-12-16]
+    branches: [feature/whatsapp-cloud-v2-2026-12-13, feature/whatsapp-production-ready-2026-12-13, feature/whatsapp-cloud-final-2026-12-16, feature/firestore-whatsapp-containment-2026-12-17]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,3 +35,4 @@ jobs:
           java-version: '21'
       - run: npm ci
       - run: npx --yes firebase-tools@15.39.0 emulators:exec --only firestore --project demo-triplogix-whatsapp --config security/whatsapp/firebase.emulator.json 'node --test security/whatsapp/firestore.rules.test.js'
+      - run: npx --yes firebase-tools@15.39.0 emulators:exec --only firestore --project demo-triplogix-whatsapp-containment --config security/whatsapp/firebase.containment.emulator.json 'node --test security/whatsapp/firestore.containment.test.js'

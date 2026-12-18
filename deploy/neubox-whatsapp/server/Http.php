@@ -9,9 +9,11 @@ final class CurlTransport implements Transport
     public function send(string $method, string $url, array $headers = [], ?string $body = null): array
     {
         $host = parse_url($url, PHP_URL_HOST);
-        requireThat(parse_url($url, PHP_URL_SCHEME) === 'https' && in_array($host, [
+        $sheets = $method === 'GET' && is_string($host) && ($host === 'docs.google.com' || str_ends_with($host, '.googleusercontent.com'));
+        $maximum = $sheets ? 8000000 : 1048576;
+        requireThat(parse_url($url, PHP_URL_SCHEME) === 'https' && ($sheets || in_array($host, [
             'graph.facebook.com', 'oauth2.googleapis.com', 'www.googleapis.com', 'firestore.googleapis.com', 'identitytoolkit.googleapis.com'
-        ], true) && parse_url($url, PHP_URL_USER) === null && parse_url($url, PHP_URL_PORT) === null, 500, 'Destino HTTPS no permitido');
+        ], true)) && parse_url($url, PHP_URL_USER) === null && parse_url($url, PHP_URL_PORT) === null, 500, 'Destino HTTPS no permitido');
         $handle = curl_init($url);
         $responseBody = ''; $responseHeaders = [];
         curl_setopt_array($handle, [
@@ -22,8 +24,8 @@ final class CurlTransport implements Transport
                 if (str_contains($line, ':')) { [$key, $value] = explode(':', $line, 2); $responseHeaders[strtolower(trim($key))] = trim($value); }
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$responseBody): int {
-                if (strlen($responseBody) + strlen($chunk) > 1048576) { return 0; }
+            CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$responseBody, $maximum): int {
+                if (strlen($responseBody) + strlen($chunk) > $maximum) { return 0; }
                 $responseBody .= $chunk; return strlen($chunk);
             }
         ]);

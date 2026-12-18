@@ -2,7 +2,7 @@
 
 Paquete de validación paralela para PHP 8.2 o posterior con cURL y OpenSSL. La raíz del subdominio debe apuntar exclusivamente al directorio `public/`. `server/` y `private/` quedan al mismo nivel que `public/`. Mantén `private/` con permisos 0700 y los archivos de configuración con 0600.
 
-Generar el paquete en el repositorio con `npm ci`, `npm run build` y `python3 deploy/neubox-whatsapp/package.py /ruta/TRIPLOGIX_NEUBOX_WHATSAPP.zip`. El paquete contiene la interfaz, las rutas de prueba de WhatsApp y el código PHP. La raíz de prueba puede abrirse en paralelo al Despachador actual. Los flujos que dependan de las APIs de Google Sheets y de envíos requieren una validación aparte antes del cambio de URL para los operadores.
+Generar el paquete en el repositorio con `npm ci`, `npm run build` y `python3 deploy/neubox-whatsapp/package.py /ruta/TRIPLOGIX_NEUBOX_WHATSAPP.zip`. El paquete contiene la interfaz, las rutas de prueba de WhatsApp y el código PHP. La raíz de prueba puede abrirse en paralelo al Despachador actual. El paquete incluye la exportación por enlace de Google Sheets. Hace falta comprobarla desde el nuevo dominio junto con los demás flujos antes del cambio de URL para los operadores.
 
 `/api/whatsapp/health` permite comprobar el runtime sin credenciales. El diagnóstico y los ejemplos sintéticos se consultan en `/api/whatsapp/sync`. La recepción verifica la firma del cuerpo y el número exacto de TRIPLOGIX. El historial comprueba la cuenta vigente de Firebase y el alcance de empresas. La captura, el retiro del consentimiento y la deduplicación escriben en colecciones protegidas. Este candidato tiene la salida de mensajes desactivada.
 

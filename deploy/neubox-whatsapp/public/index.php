@@ -10,7 +10,7 @@ header('Referrer-Policy: no-referrer');
 // Keep this directory outside the domain document root. Never allow request parameters to select it.
 $private=dirname(__DIR__) . '/private';
 $server=dirname(__DIR__) . '/server';
-foreach (['Support','Http','Config','Firestore','FirebaseIdentity','Consent','Webhook'] as $name) { require "$server/$name.php"; }
+foreach (['Support','Http','Config','Firestore','FirebaseIdentity','Consent','Webhook','Sheets'] as $name) { require "$server/$name.php"; }
 
 function reply(int $status, array|string|null $result): never
 {
@@ -32,6 +32,15 @@ try {
     $method=$_SERVER['REQUEST_METHOD'] ?? 'GET';
     if ($path==='/api/whatsapp/health' && $method==='GET') {
         reply(200,['ready'=>true,'runtime'=>'neubox-php','outbound'=>false]);
+    }
+    if (in_array($path,['/api/sheets/leer-publico','/api/sheets/leer-libro'],true)) {
+        requireThat($method==='GET',405,'Método no permitido');
+        $xlsx=$path==='/api/sheets/leer-libro';
+        $sheet=(new Sheets())->export($_GET,$xlsx);
+        if (!$xlsx) { reply(200,['csv'=>$sheet]); }
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        echo $sheet;
+        exit;
     }
     requireThat(in_array($path,['/api/whatsapp/sync','/api/whatsapp/consent','/api/whatsapp/webhook'],true),404,'Ruta API inexistente');
     if ($path==='/api/whatsapp/consent') {

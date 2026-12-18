@@ -1,4 +1,5 @@
 import {EVENTS,authorized,buildEvents,hash,messageBody,mergeStatus,retryAllowed,classifyMeta} from './core.js';
+import {hasApproval,SETTINGS} from './authorization.js';
 const LEDGER='whatsappEnviosV2',BAJAS='whatsappBajasV2';
 const err=(status,message)=>Object.assign(new Error(message),{status});
 export const routeIdValid=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{10,128}$/.test(id);
@@ -34,12 +35,18 @@ export async function claim(store,m,companyId,uid,now){
  }
  return false;
 }
-export async function sendOne(store,c,m,companyId,uid,{now=Date.now(),fetcher=fetch}={}){
+export async function sendOne(store,c,m,companyId,uid,{now,fetcher=fetch}={}){
  if(!c.live)throw err(409,'Envíos reales desactivados.');
+ const startedAt=now??Date.now();
  if(await store.get(BAJAS,hash(m.phone)))return 'optout';
- if(!await claim(store,m,companyId,uid,now))return 'duplicate';
+ if(!await hasApproval(store,m,companyId,startedAt))return 'unapproved';
+ if(!await claim(store,m,companyId,uid,startedAt))return 'duplicate';
  // A late opt-out must be rechecked after claiming. A request already in flight cannot be recalled.
  if(await store.get(BAJAS,hash(m.phone))){await mutate(store,m.id,row=>({...row,status:'rejected',errorCode:'OPT_OUT'}));return 'optout';}
+ if(!await hasApproval(store,m,companyId,now??Date.now())){
+  await mutate(store,m.id,row=>({...row,status:'rejected',errorCode:'APPROVAL_REVOKED'}));
+  return 'unapproved';
+ }
  let response,data;
  try{
   response=await fetcher('https://graph.facebook.com/'+c.version+'/'+c.number+'/messages',{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:JSON.stringify(messageBody(m)),signal:AbortSignal.timeout(10000)});
@@ -51,14 +58,14 @@ export async function sendOne(store,c,m,companyId,uid,{now=Date.now(),fetcher=fe
   const code=data.error?.code??response.status;
   // No blind retries for 5xx or malformed/ambiguous responses.
   const kind=classifyMeta(response.status,code);
-  const saved=await mutate(store,m.id,row=>row.wamid?null:{...row,status:kind==='unknown'?'unknown':kind==='retryable'&&row.attempts<3?'retryable':'rejected',errorCode:String(code),nextRetryAt:now+Math.min(3600000,60000*2**(row.attempts-1))});
+  const saved=await mutate(store,m.id,row=>row.wamid?null:{...row,status:kind==='unknown'?'unknown':kind==='retryable'&&row.attempts<3?'retryable':'rejected',errorCode:String(code),nextRetryAt:startedAt+Math.min(3600000,60000*2**(row.attempts-1))});
   return saved?.status||'unknown';
  }
  const wamid=data.messages?.[0]?.id;
  if(typeof wamid!=='string'||!wamid.startsWith('wamid.')){
   await mutate(store,m.id,row=>row.wamid?null:{...row,status:'unknown',errorCode:'MISSING_WAMID'});return 'unknown';
  }
- await mutate(store,m.id,row=>mergeStatus(row,{status:'accepted',wamid,at:new Date(now).toISOString()}));
+ await mutate(store,m.id,row=>mergeStatus(row,{status:'accepted',wamid,at:new Date(now??Date.now()).toISOString()}));
  return 'accepted';
 }
 export async function processWebhook(store,events){
@@ -85,13 +92,15 @@ export async function handleRouteEvent(store,c,claims,body,opts={}){
  const rows=await store.query(LEDGER,'routeId',body.routeId,100);
  const candidates=buildEvents({...ctx,event:body.event,confirmArrival:body.confirmArrival===true,now:eventNow});
  const eligible=[];
- for(const m of candidates){if(!await store.get(BAJAS,hash(m.phone)))eligible.push(m);}
+ for(const m of candidates){
+  if(await hasApproval(store,m,ctx.company.id,eventNow)&&!await store.get(BAJAS,hash(m.phone)))eligible.push(m);
+ }
  if(body.action==='inspect')return {eligible:eligible.length,live:c.live,records:rows.filter(r=>r.companyId===ctx.company.id).map(publicRow),limitReached:rows.length===100};
  if(!c.live)throw err(409,'Envíos reales desactivados.');
- const settings=await store.get('integraciones','whatsapp');
+ const settings=await store.get(SETTINGS,'whatsapp');
  if(settings?.enabled!==true)throw err(409,'WhatsApp permanece desactivado en configuración.');
  if(eligible.length>10)throw err(409,'Límite de destinatarios por solicitud excedido.');
- const results={accepted:0,duplicate:0,optout:0,retryable:0,rejected:0,unknown:0};
+ const results={accepted:0,duplicate:0,optout:0,unapproved:0,retryable:0,rejected:0,unknown:0};
  for(const m of eligible){
    // Re-read route, consent and current offer immediately before each request.
    const latest=await routeContext(store,claims,body.routeId);
@@ -103,7 +112,8 @@ export async function handleRouteEvent(store,c,claims,body,opts={}){
  return {eligible:eligible.length,results};
 }
 
-export async function runScheduled(store,c,env,{now=Date.now(),fetcher=fetch}={}){
+export async function runScheduled(store,c,env,options={}){
+ const now=options.now??Date.now();
  const disabled={status:'disabled',sent:0};
  if(!c.live||env.WHATSAPP_AUTOMATION_ENABLED!=='true')return disabled;
  const since=Date.parse(env.WHATSAPP_AUTOMATION_START_AT||'');
@@ -111,8 +121,8 @@ export async function runScheduled(store,c,env,{now=Date.now(),fetcher=fetch}={}
  const ids=String(env.WHATSAPP_AUTOMATION_COMPANY_IDS||'').split(',').map(x=>x.trim()).filter(routeIdValid);
  const allowed=String(env.WHATSAPP_AUTOMATION_EVENTS||'').split(',').map(x=>x.trim()).filter(x=>Object.hasOwn(EVENTS,x)&&x!=='conductor_en_punto');
  if(!ids.length||ids.length>10||!allowed.length)return disabled;
- const settings=await store.get('integraciones','whatsapp');
- if(settings?.enabled!==true)return disabled;
+ const settings=await store.get(SETTINGS,'whatsapp');
+ if(settings?.enabled!==true||settings?.automationEnabled!==true)return disabled;
  const runId='daily_'+new Date(now).toISOString().slice(0,10);
  if(!await store.create('whatsappAutomationRunsV2',runId,{createdAt:new Date(now).toISOString(),status:'processing'}))return {status:'duplicate',sent:0};
  const claims={sub:'cron:whatsapp',triplogixRole:'dispatcher',triplogixCompanyIds:ids};
@@ -124,12 +134,13 @@ export async function runScheduled(store,c,env,{now=Date.now(),fetcher=fetch}={}
    const ctx=await routeContext(store,claims,r.id);
    for(const event of allowed){
     for(const m of buildEvents({...ctx,event,now})){
+     if(!await hasApproval(store,m,companyId,now))continue;
      if(attempts>=10)return {status:'limited',accepted,skipped,attempts};
      attempts++;
      const latest=await routeContext(store,claims,r.id);
      const valid=buildEvents({...latest,event,now}).find(x=>x.id===m.id&&JSON.stringify(x.parameters)===JSON.stringify(m.parameters));
      if(!valid){skipped++;continue;}
-     const result=await sendOne(store,c,valid,companyId,claims.sub,{now,fetcher});
+     const result=await sendOne(store,c,valid,companyId,claims.sub,options);
      if(result==='accepted')accepted++;else skipped++;
     }
    }

@@ -14,6 +14,8 @@ const reserved = [
   'whatsappEnviosV2',
   'whatsappBajasV2',
   'whatsappAutomationRunsV2',
+  'whatsappAutorizacionesV2',
+  'whatsappControlesV2',
   '_triplogix_whatsapp_connectivity',
 ];
 const companyId = 'company000001';

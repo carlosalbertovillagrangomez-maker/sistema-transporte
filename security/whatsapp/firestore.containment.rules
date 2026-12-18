@@ -9,6 +9,8 @@ service cloud.firestore {
         'whatsappEnviosV2',
         'whatsappBajasV2',
         'whatsappAutomationRunsV2',
+        'whatsappAutorizacionesV2',
+        'whatsappControlesV2',
         '_triplogix_whatsapp_connectivity'
       ]);
     }

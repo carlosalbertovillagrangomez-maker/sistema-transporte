@@ -15,7 +15,7 @@ export const eventLabels = {
 const labels = {
   processing: 'En proceso', unknown: 'Resultado incierto', accepted: 'Aceptado por Meta',
   sent: 'Enviado', delivered: 'Entregado', read: 'Leído', failed: 'Falló entrega',
-  retryable: 'Rechazo temporal', rejected: 'Rechazado',
+  retryable: 'Rechazo temporal', rejected: 'Rechazado', unapproved: 'Autorización pendiente',
 };
 
 export default function TripLogixWhatsAppActions({ route }) {

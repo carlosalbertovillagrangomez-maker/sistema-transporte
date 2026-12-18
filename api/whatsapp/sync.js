@@ -16,7 +16,7 @@ const demo=()=>{
 export default async function handler(req,res){
  res.setHeader('Cache-Control','no-store');
  const c=config();
- if(req.method==='GET'&&req.query?.check==='1')return res.status(200).json({configured:configured(c),metaConfigured:Boolean(c.token&&c.number&&c.waba),firebaseConfigured:firebaseConfigured(c),webhookConfigured:Boolean(c.appSecret&&c.verifyToken),live:c.live,events:Object.keys(EVENTS)});
+ if(req.method==='GET'&&req.query?.check==='1')return res.status(200).json({configured:configured(c),metaConfigured:Boolean(c.token&&c.number&&c.waba),firebaseConfigured:firebaseConfigured(c),webhookConfigured:Boolean(c.appSecret&&c.verifyToken),history:process.env.VERCEL_ENV==='production'&&firebaseConfigured(c),live:c.live,events:Object.keys(EVENTS)});
  if(req.method==='GET'&&req.query?.demo==='1')return res.status(200).json({mode:'synthetic',sent:0,demo:demo()});
  if(req.method==='GET'){
   if(!c.live||process.env.WHATSAPP_AUTOMATION_ENABLED!=='true')return res.status(200).json({status:'disabled',sent:0,reason:'Cron no habilitado.'});
@@ -27,6 +27,7 @@ export default async function handler(req,res){
  }
  if(req.method!=='POST')return res.status(405).json({error:'Método no permitido.'});
  if(req.query?.session==='1')return sessionHandler()(req,res);
+ if(req.query?.history==='1')return sessionHandler({}, {history:true})(req,res);
  if(!c.live)return res.status(409).json({error:'Integración en validación. Sin envíos ni acceso a datos reales.'});
  if(!configured(c))return res.status(503).json({error:'Falta configuración segura del servidor.'});
  try{

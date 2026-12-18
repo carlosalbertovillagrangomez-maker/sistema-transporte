@@ -39,3 +39,56 @@ test('JWT firmado sigue exigiendo verificación de correo y claims actuales',asy
   assert.equal(res.statusCode,status);
  }
 });
+
+test('historial disponible sin envíos y limitado a empresas del registro protegido',async()=>{
+ const res=response();
+ const routeId='route-fixture-001';
+ const handler=sessionHandler({
+  env,
+  authenticate:async(_header,identity)=>{
+   await identity.account('operator-fixture');
+   return {triplogixRole:'dispatcher',triplogixCompanyIds:['company00001']};
+  },
+  createStore:async()=>({
+   account:async()=>({}),
+   query:async(...args)=>{
+    assert.deepEqual(args,['whatsappEnviosV2','routeId',routeId,100]);
+    return [
+     {companyId:'company00001',event:'servicio_programado',status:'delivered',recipientSuffix:'1001',wamid:'private-id'},
+     {companyId:'company00002',event:'servicio_programado',status:'read',recipientSuffix:'2002'},
+    ];
+   },
+   get:()=>assert.fail('no legacy records'),
+   create:()=>assert.fail('no writes'),
+  }),
+ },{history:true});
+ await handler({headers:{authorization:'Bearer fixture'},body:{action:'history',routeId}},res);
+ assert.equal(res.statusCode,200);
+ assert.equal(res.headers['Cache-Control'],'no-store');
+ assert.equal(res.body.records.length,1);
+ assert.equal(res.body.records[0].status,'delivered');
+ assert.equal(res.body.records[0].recipientSuffix,'1001');
+ assert.equal(Object.hasOwn(res.body.records[0],'wamid'),false);
+ assert.equal(Object.hasOwn(res.body.records[0],'companyId'),false);
+});
+
+test('historial rechaza solicitudes de envío, credenciales ausentes y Preview',async()=>{
+ const fixture={
+  env,
+  authenticate:async(_header,identity)=>{
+   await identity.account('operator-fixture');
+   return {triplogixRole:'dispatcher',triplogixCompanyIds:['company00001']};
+  },
+  createStore:async()=>({account:async()=>({}),query:()=>assert.fail('no history query')}),
+ };
+ const routeId='route-fixture-001';
+ for(const [options,headers,action,status] of [
+  [fixture,{authorization:'Bearer fixture'},'send',400],
+  [fixture,{},'history',401],
+  [{...fixture,env:{...env,VERCEL_ENV:'preview'}},{authorization:'Bearer fixture'},'history',503],
+ ]){
+  const res=response();
+  await sessionHandler(options,{history:true})({headers,body:{action,routeId}},res);
+  assert.equal(res.statusCode,status);
+ }
+});

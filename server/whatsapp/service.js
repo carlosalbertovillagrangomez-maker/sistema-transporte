@@ -71,6 +71,13 @@ export async function processWebhook(store,events){
  }
 }
 export const publicRow=row=>({event:row.event,recipientType:row.recipientType,recipientSuffix:row.recipientSuffix,status:row.status==='processing'?'processing':row.status,attempts:row.attempts,createdAt:row.createdAt,acceptedAt:row.acceptedAt,sentAt:row.sentAt,deliveredAt:row.deliveredAt,readAt:row.readAt,failedAt:row.failedAt,errorCode:row.deliveryErrorCode||row.errorCode});
+export async function readRouteHistory(store,claims,routeId){
+ if(!routeIdValid(routeId))throw err(400,'Identificador de ruta no válido.');
+ const rows=await store.query(LEDGER,'routeId',routeId,100);
+ // Company scope comes from the server-owned send record, even if the legacy route has changed.
+ const records=rows.filter(row=>authorized(claims,row.companyId)).map(publicRow);
+ return {records,limitReached:records.length===100};
+}
 export async function handleRouteEvent(store,c,claims,body,opts={}){
  if(!routeIdValid(body?.routeId)||!Object.hasOwn(EVENTS,body?.event||'')||!['inspect','send'].includes(body?.action))throw err(400,'Solicitud no válida.');
  const ctx=await routeContext(store,claims,body.routeId);

@@ -90,14 +90,15 @@ export default function TripLogixWhatsAppActions({ route }) {
           <h3 className="font-black text-lg">Avisos operativos · WhatsApp</h3>
           <button type="button" disabled={busy} onClick={() => setOpen(false)}>Cerrar</button>
         </div>
-        {status && <p className="text-sm text-slate-600">{status.pilot ? 'Piloto manual de Servicio programado. Solo admite el aviso previamente autorizado.' : status.live ? 'Envío sujeto a permisos, consentimiento y estado del viaje.' : 'Envíos operativos desactivados.'}</p>}
+        {status && <p className="text-sm text-slate-600">{status.pilot ? 'Piloto manual para avisos previamente autorizados.' : status.live ? 'Envío sujeto a permisos, consentimiento y estado del viaje.' : 'Envíos operativos desactivados.'}</p>}
         {(status?.history || canSend) && <WhatsAppSecureLogin />}
-        {status?.live && !status?.pilot && <>
+        {canSend && <>
           <label className="text-xs font-bold block">Evento
             <select disabled={busy} value={event} onChange={change => {
               setEvent(change.target.value); setEligible(0); setConfirmArrival(false); setMessage('');
             }} className="block w-full rounded border p-2 text-sm">
-              {Object.entries(eventLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {Object.entries(eventLabels).filter(([key]) => !status?.pilot || key === 'servicio_programado' || key === 'ruta_asignada')
+                .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
           {event === 'conductor_en_punto' && <label className="flex gap-2 text-xs">

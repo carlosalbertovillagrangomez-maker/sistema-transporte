@@ -156,6 +156,46 @@ try {
     ]]]]]];
     deliver(new Webhook(new Config($folder,$enabled),$fixtureRepo),$callback,$secret);
     check($fixtureRepo->get(LEDGER,$id)->data['status']==='delivered','Pilot correlates its delivery');
+
+    $driverId='conductor-prueba-01'; $offer=nowMillis(); $driverEvent=DispatchPilot::DRIVER_EVENT;
+    $driverVersion=jsonEncode([$driverId,$offer]);
+    $driverNoticeId=digest(jsonEncode(['v2',$routeId,$driverEvent,'driver',$phone,$driverVersion]));
+    $driverBody=$body;
+    $driverBody['biz_opaque_callback_data']=$driverNoticeId;
+    $driverBody['template']['name']='triplogix_ruta_asignada';
+    $driverBody['template']['components'][0]['parameters']=array_map(static fn($text)=>['type'=>'text','text'=>$text],
+        ['Conductor de prueba',$trip->format('d/m/Y'),$time]);
+    $driverTransport=new class($driverBody) implements Transport {
+        public int $requests=0;
+        public function __construct(private readonly array $expected) {}
+        public function send(string $method,string $url,array $headers=[],?string $body=null): array
+        {
+            $this->requests++;
+            check(jsonObject($body ?? '')===$this->expected,'Separate driver proposal payload');
+            return ['status'=>200,'body'=>'{"messages":[{"id":"wamid.driver-pilot"}]}'];
+        }
+    };
+    writePrivate($folder.'/whatsapp-pilot.json',jsonEncode(['routeId'=>$routeId,'companyId'=>$companyId,'notices'=>[
+        $event=>['recipientHash'=>$phoneHash,'messageId'=>$id],
+        $driverEvent=>['recipientHash'=>$phoneHash,'messageId'=>$driverNoticeId],
+    ]]));
+    createRecord($fixtureRepo,'conductores',$driverId,['name'=>'Conductor de prueba','phone'=>$phone]);
+    updateRecord($fixtureRepo,$fixtureRepo->get('rutas',$routeId),['ofertaPara'=>$driverId,'ofertaEstado'=>'Pendiente',
+        'ofertaTiempo'=>$offer,'startTime'=>$time]);
+    $driverApproval=$fixtureRepo->get('whatsappAutorizacionesV2',$id)->data;
+    $driverApproval['fingerprint']=digest(jsonEncode([$companyId,$routeId,$driverEvent,'driver',$driverBody]));
+    createRecord($fixtureRepo,'whatsappAutorizacionesV2',$driverNoticeId,$driverApproval);
+    $driverPilot=new DispatchPilot(new Config($folder,$enabled),$fixtureRepo,$driverTransport);
+    $driverQuery=array_replace($query,['event'=>$driverEvent]);
+    check($driverPilot->run($identity,$driverQuery)['results']===['unapproved'=>1] && $driverTransport->requests===0,
+        'Passenger consent and the same phone cannot authorize a driver message');
+    createRecord($fixtureRepo,CONTROLS,consentSubject('driver',$phoneHash),
+        ['active'=>true,'role'=>'driver','phoneHash'=>$phoneHash,'version'=>1]);
+    check($driverPilot->run($identity,$driverQuery)['results']===['accepted'=>1],'Driver notice has its own slot');
+    check($driverPilot->run($identity,$driverQuery)['results']===['duplicate'=>1] && $driverTransport->requests===1,'Driver proposal sends once');
+    updateRecord($fixtureRepo,$fixtureRepo->get('rutas',$routeId),['ofertaEstado'=>'Aceptada']);
+    check($driverPilot->run($identity,$driverQuery)['results']===['unapproved'=>1] && $driverTransport->requests===1,
+        'No proposal once the offer is accepted');
 } finally {
     foreach (glob($folder.'/*') as $file) { unlink($file); }
     rmdir($folder);

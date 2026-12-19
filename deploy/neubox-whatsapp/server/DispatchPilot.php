@@ -5,6 +5,7 @@ namespace Triplogix\Whatsapp;
 final class DispatchPilot
 {
     public const EVENT = 'servicio_programado';
+    public const DRIVER_EVENT = 'ruta_asignada';
 
     public function __construct(private readonly Config $config, private readonly Repository $repo, private readonly Transport $http) {}
 
@@ -26,18 +27,21 @@ final class DispatchPilot
         requireThat(self::available($this->config),409,'El piloto de envío sigue desactivado');
         $action=$input['action'] ?? null;
         $routeId=$input['routeId'] ?? null;
+        $event=$input['event'] ?? null;
         requireThat(in_array($action,['inspect','send'],true) && self::routeId($routeId)
-            && ($input['event'] ?? null)===self::EVENT,400,'El piloto solo admite Servicio programado');
+            && in_array($event,[self::EVENT,self::DRIVER_EVENT],true),400,'Aviso no disponible en el piloto');
 
         $scope=Config::privateJson($this->config->privatePath('whatsapp-pilot.json'));
-        $recipientHash=$scope['recipientHash'] ?? null;
+        $notice=$scope['notices'][$event] ?? ($event===self::EVENT ? $scope : []);
+        $recipientHash=$notice['recipientHash'] ?? null;
         $companyId=$scope['companyId'] ?? null;
         requireThat($routeId===($scope['routeId'] ?? null) && self::routeId($companyId)
             && in_array($companyId,$identity['companies'],true)
             && is_string($recipientHash) && preg_match('/^[a-f0-9]{64}$/D',$recipientHash)===1,
             403,'La ruta no pertenece al piloto autorizado');
-        $candidate=$this->eligible($routeId,$companyId,$recipientHash);
-        if ($candidate && $candidate['id']!==($scope['messageId'] ?? null)) { $candidate=null; }
+        $role=$event===self::DRIVER_EVENT ? 'driver' : 'passenger';
+        $candidate=$this->eligible($routeId,$companyId,$recipientHash,$event,$role);
+        if ($candidate && $candidate['id']!==($notice['messageId'] ?? null)) { $candidate=null; }
         if ($action==='inspect') {
             return ['eligible'=>$candidate && !$this->repo->get(LEDGER,$candidate['id'],false) ? 1 : 0,
                 'records'=>[],'limitReached'=>false];
@@ -46,13 +50,13 @@ final class DispatchPilot
 
         $id=$candidate['id'];
         if (!createRecord($this->repo,LEDGER,$id,[
-            'routeId'=>$routeId,'companyId'=>$companyId,'event'=>self::EVENT,'eventVersion'=>$candidate['version'],
-            'recipientType'=>'passenger','recipientHash'=>$recipientHash,'recipientSuffix'=>substr($candidate['body']['to'],-4),
+            'routeId'=>$routeId,'companyId'=>$companyId,'event'=>$event,'eventVersion'=>$candidate['version'],
+            'recipientType'=>$role,'recipientHash'=>$recipientHash,'recipientSuffix'=>substr($candidate['body']['to'],-4),
             'requestedBy'=>$identity['uid'],'status'=>'processing','attempts'=>1,'createdAt'=>timestamp(),
         ])) { return ['eligible'=>1,'results'=>['duplicate'=>1]]; }
 
         // The pilot consumes the route/notice slot before Meta is contacted. No automatic retries.
-        $latest=$this->eligible($routeId,$companyId,$recipientHash);
+        $latest=$this->eligible($routeId,$companyId,$recipientHash,$event,$role);
         if (!$latest || $latest!==$candidate) {
             $this->finish($id,['status'=>'rejected','errorCode'=>'APPROVAL_CHANGED']);
             return ['eligible'=>0,'results'=>['unapproved'=>1]];
@@ -77,7 +81,7 @@ final class DispatchPilot
         return ['eligible'=>1,'results'=>[$state=>1]];
     }
 
-    private function eligible(string $routeId,string $companyId,string $recipientHash): ?array
+    private function eligible(string $routeId,string $companyId,string $recipientHash,string $event,string $role): ?array
     {
         $route=$this->repo->get('rutas',$routeId,false)?->data;
         $company=$this->repo->get('clientes',$companyId,false)?->data;
@@ -87,6 +91,51 @@ final class DispatchPilot
             || !empty($route['actualStartTimestamp']) || !empty($route['navigationStartedAt'])
             || !in_array(strtolower(self::clean($route['serviceCountry'] ?? $route['country'] ?? 'mx')),['mx','mexico','méxico'],true)) { return null; }
 
+        $details=$role==='driver' ? $this->driver($route,$recipientHash) : self::passenger($route,$company,$recipientHash);
+        if (!$details) { return null; }
+        [$phone,$version,$params]=$details;
+        $id=digest(jsonEncode(['v2',$routeId,$event,$role,$phone,$version]));
+        $body=['messaging_product'=>'whatsapp','recipient_type'=>'individual','to'=>$phone,'type'=>'template',
+            'biz_opaque_callback_data'=>$id,'template'=>['name'=>'triplogix_'.$event,'language'=>['code'=>'es_MX'],
+                'components'=>[['type'=>'body','parameters'=>array_map(static fn(string $text): array=>['type'=>'text','text'=>$text],$params)]]]];
+        $consent=$this->repo->get(CONTROLS,consentSubject($role,$recipientHash),false)?->data;
+        $approval=$this->repo->get('whatsappAutorizacionesV2',$id,false)?->data;
+        if (($consent['version'] ?? null)!==1 || ($consent['active'] ?? null)!==true
+            || ($consent['role'] ?? null)!==$role || ($consent['phoneHash'] ?? null)!==$recipientHash
+            || $this->repo->get(BLOCKS,$recipientHash,false) || ($approval['status'] ?? null)!=='approved'
+            || ($approval['companyId'] ?? null)!==$companyId || ($approval['legacyChecked'] ?? null)!==true
+            || ($approval['fingerprint'] ?? null)!==digest(jsonEncode([$companyId,$routeId,$event,$role,$body]))
+            || self::clean($approval['approvedBy'] ?? '')==='' || self::clean($approval['consentReference'] ?? '')==='') { return null; }
+        $approvedAt=self::approvalTime($approval['approvedAt'] ?? null);
+        $expires=self::approvalTime($approval['expiresAt'] ?? null);
+        $consentAt=self::approvalTime($approval['consentAt'] ?? null);
+        $now=time();
+        if ($consentAt===false || $approvedAt===false || $expires===false || $consentAt>$approvedAt
+            || $approvedAt>$now || $expires<=$now || $expires-$approvedAt>86400) { return null; }
+        return ['id'=>$id,'version'=>$version,'body'=>$body];
+    }
+
+    private function driver(array $route,string $recipientHash): ?array
+    {
+        $driverId=$route['ofertaPara'] ?? null;
+        if (($route['ofertaEstado'] ?? null)!=='Pendiente' || !self::routeId($driverId)) { return null; }
+        $driver=$this->repo->get('conductores',$driverId,false)?->data;
+        if (!$driver || ($driver['whatsappOptOut'] ?? null)===true || !empty($driver['whatsappRevokedAt'])) { return null; }
+        $phone=self::number($driver);
+        $name=self::clean($driver['name'] ?? '');
+        $offer=$route['ofertaTiempo'] ?? $route['assignmentRequestedAt'] ?? null;
+        $offerTime=is_int($offer) ? $offer : (self::approvalTime($offer) ?: 0)*1000;
+        $now=nowMillis();
+        $date=self::clean($route['scheduledDate'] ?? $route['finalDate'] ?? '');
+        $time=self::clean($route['startTime'] ?? $route['scheduledTime'] ?? '');
+        $trip=self::trip($date,$time);
+        if (!$phone || digest($phone)!==$recipientHash || $name==='' || strlen($name)>250 || !$trip
+            || $offerTime>$now+30000 || $offerTime<$now-86400000) { return null; }
+        return [$phone,jsonEncode([$driverId,$offer]),[$name,$trip->format('d/m/Y'),$time]];
+    }
+
+    private static function passenger(array $route,array $company,string $recipientHash): ?array
+    {
         $rows=$route['passengerSchedule'] ?? [];
         if (empty($rows)) { $rows=$route['technicalData']['carpool']['passengerSchedule'] ?? []; }
         $passenger=self::uniqueContact($rows,$recipientHash);
@@ -102,32 +151,18 @@ final class DispatchPilot
         $time=self::clean($return ? ($route['startTime'] ?? $route['scheduledTime'] ?? '') : ($passenger['pickupTime'] ?? $passenger['plannedTime'] ?? ''));
         $point=self::clean($return ? ($route['start'] ?? $route['startCoords']['address'] ?? '') : ($passenger['stopAddress'] ?? ''));
         $date=self::clean($route['scheduledDate'] ?? $route['finalDate'] ?? '');
-        if ($point==='' || !preg_match('/^\d{4}-\d\d-\d\d$/D',$date) || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$time)
-            || strlen($name)>250 || strlen($point)>1000) { return null; }
+        $trip=self::trip($date,$time);
+        if ($point==='' || !$trip || strlen($name)>250 || strlen($point)>1000) { return null; }
+        return [$phone,jsonEncode([$date,$time,$point]),[$name,$trip->format('d/m/Y'),$time,$point]];
+    }
+
+    private static function trip(string $date,string $time): ?\DateTimeImmutable
+    {
+        if (!preg_match('/^\d{4}-\d\d-\d\d$/D',$date) || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$time)) { return null; }
         $trip=\DateTimeImmutable::createFromFormat('!Y-m-d H:i',"$date $time",new \DateTimeZone('America/Chihuahua'));
         $now=time();
         if (!$trip || $trip->format('Y-m-d H:i')!=="$date $time" || $trip->getTimestamp()<$now-59 || $trip->getTimestamp()>$now+2592000) { return null; }
-
-        $version=jsonEncode([$date,$time,$point]);
-        $id=digest(jsonEncode(['v2',$routeId,self::EVENT,'passenger',$phone,$version]));
-        $body=['messaging_product'=>'whatsapp','recipient_type'=>'individual','to'=>$phone,'type'=>'template',
-            'biz_opaque_callback_data'=>$id,'template'=>['name'=>'triplogix_servicio_programado','language'=>['code'=>'es_MX'],
-                'components'=>[['type'=>'body','parameters'=>array_map(static fn(string $text): array=>['type'=>'text','text'=>$text],
-                    [$name,$trip->format('d/m/Y'),$time,$point])]]]];
-        $consent=$this->repo->get(CONTROLS,consentSubject('passenger',$recipientHash),false)?->data;
-        $approval=$this->repo->get('whatsappAutorizacionesV2',$id,false)?->data;
-        if (($consent['version'] ?? null)!==1 || ($consent['active'] ?? null)!==true
-            || ($consent['role'] ?? null)!=='passenger' || ($consent['phoneHash'] ?? null)!==$recipientHash
-            || $this->repo->get(BLOCKS,$recipientHash,false) || ($approval['status'] ?? null)!=='approved'
-            || ($approval['companyId'] ?? null)!==$companyId || ($approval['legacyChecked'] ?? null)!==true
-            || ($approval['fingerprint'] ?? null)!==digest(jsonEncode([$companyId,$routeId,self::EVENT,'passenger',$body]))
-            || self::clean($approval['approvedBy'] ?? '')==='' || self::clean($approval['consentReference'] ?? '')==='') { return null; }
-        $approvedAt=self::approvalTime($approval['approvedAt'] ?? null);
-        $expires=self::approvalTime($approval['expiresAt'] ?? null);
-        $consentAt=self::approvalTime($approval['consentAt'] ?? null);
-        if ($consentAt===false || $approvedAt===false || $expires===false || $consentAt>$approvedAt
-            || $approvedAt>$now || $expires<=$now || $expires-$approvedAt>86400) { return null; }
-        return ['id'=>$id,'version'=>$version,'body'=>$body];
+        return $trip;
     }
 
     private function finish(string $id,array $fields): void

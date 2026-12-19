@@ -10,7 +10,7 @@ header('Referrer-Policy: no-referrer');
 // Keep this directory outside the domain document root. Never allow request parameters to select it.
 $private=dirname(__DIR__) . '/private';
 $server=dirname(__DIR__) . '/server';
-foreach (['Support','Http','Config','Firestore','FirebaseIdentity','Consent','Webhook','Sheets'] as $name) { require "$server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','Sheets'] as $name) { require "$server/$name.php"; }
 
 function reply(int $status, array|string|null $result): never
 {
@@ -59,15 +59,16 @@ try {
         }
         if (($_GET['check'] ?? '')!=='1') { reply(200,['status'=>'disabled','sent'=>0]); }
         $settings=Config::load($private,$_SERVER['DOCUMENT_ROOT']);
-        $firebase=false;
-        try { (new TemporaryGoogleToken($settings))->token(); $firebase=true; } catch (ApiError) {}
+        $firebaseMode='none';
+        try { $firebaseMode=(new GoogleCredentials($settings,new CurlTransport()))->mode(); } catch (ApiError) {}
+        $firebase=$firebaseMode!=='none';
         $meta=$settings->secret('metaAccessToken')!=='';
         $hook=$settings->secret('metaAppSecret')!=='' && $settings->secret('webhookVerifyToken')!=='';
         reply(200,['configured'=>$firebase&&$meta&&$hook,'metaConfigured'=>$meta,'firebaseConfigured'=>$firebase,
-            'webhookConfigured'=>$hook,'history'=>$firebase,'live'=>false]);
+            'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,'live'=>false]);
     }
     $settings=Config::load($private,$_SERVER['DOCUMENT_ROOT']);
-    $transport=new CurlTransport(); $credentials=new TemporaryGoogleToken($settings); $repo=new Firestore($transport,$credentials);
+    $transport=new CurlTransport(); $credentials=new GoogleCredentials($settings,$transport); $repo=new Firestore($transport,$credentials);
     if ($path==='/api/whatsapp/webhook') {
         $webhook=new Webhook($settings,$repo);
         if ($method==='GET') { reply(200,$webhook->challenge($_GET)); }

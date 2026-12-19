@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace Triplogix\Whatsapp;
 use RuntimeException;
 
-foreach (['Support','Http','Config','Firestore','Consent','Webhook'] as $name) { require __DIR__."/../server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook'] as $name) { require __DIR__."/../server/$name.php"; }
 function check(bool $valid, string $message): void { if (!$valid) { throw new RuntimeException($message); } }
 final class FakeRepo implements Repository
 {
@@ -55,3 +55,49 @@ $body['entry'][0]['changes'][0]['value']['statuses'][0]['status']='sent';
 deliver($hook,$body,$secret);
 check($fake->get(LEDGER,$sendId)->data['status']==='delivered','No downgrade');
 echo "NEUBOX webhook and consent fixtures passed\n";
+
+$folder=sys_get_temp_dir().'/triplogix-google-test-'.bin2hex(random_bytes(8));
+check(mkdir($folder,0700),'Private test directory');
+try {
+    $rsa=openssl_pkey_new(['private_key_bits'=>2048,'private_key_type'=>OPENSSL_KEYTYPE_RSA]);
+    check($rsa!==false && openssl_pkey_export($rsa,$pem),'Generate synthetic key');
+    $public=openssl_pkey_get_details($rsa)['key'];
+    $transport=new class($public) implements Transport {
+        public int $requests=0;
+        public function __construct(private readonly string $public) {}
+        public function send(string $method,string $url,array $headers=[],?string $body=null): array
+        {
+            $this->requests++;
+            check($method==='POST' && $url==='https://oauth2.googleapis.com/token','Fixed OAuth endpoint');
+            parse_str($body ?? '',$form);
+            check($form['grant_type']==='urn:ietf:params:oauth:grant-type:jwt-bearer','JWT bearer grant');
+            [$header,$claim,$signature]=explode('.',$form['assertion']);
+            check(openssl_verify("$header.$claim",unbase64url($signature),$this->public,OPENSSL_ALGO_SHA256)===1,'Assertion signature');
+            $claim=jsonObject(unbase64url($claim));
+            check($claim['aud']===$url && $claim['exp']-$claim['iat']===300,'Bounded assertion');
+            return ['status'=>200,'body'=>jsonEncode(['access_token'=>str_repeat('A',32),'token_type'=>'Bearer','expires_in'=>3600])];
+        }
+    };
+    $config=new Config($folder,[]);
+    $keyPath=$config->privatePath('google-service-account.json');
+    $key=['type'=>'service_account','project_id'=>Config::PROJECT,
+        'client_email'=>'triplogix-whatsapp@sistema-transporte-dec9d.iam.gserviceaccount.com',
+        'token_uri'=>'https://oauth2.googleapis.com/token','private_key_id'=>str_repeat('b',40),'private_key'=>$pem];
+    writePrivate($keyPath,jsonEncode($key));
+    $credentials=new GoogleCredentials($config,$transport);
+    check($credentials->mode()==='service_account' && $transport->requests===0,'Diagnostic never exchanges credentials');
+    check($credentials->token()===str_repeat('A',32),'First token');
+    check($credentials->token()===str_repeat('A',32) && $transport->requests===1,'Reuse cached token');
+    clearstatcache();
+    $cache=$config->privatePath('google-oauth-cache.json');
+    check((fileperms($cache) & 0777)===0600,'Private OAuth cache');
+    writePrivate($cache,jsonEncode(['key_id'=>$key['private_key_id'],'expires_at'=>time()-1,'access_token'=>str_repeat('X',32)]));
+    check($credentials->token()===str_repeat('A',32) && $transport->requests===2,'Expired token renewed');
+    writePrivate($keyPath,jsonEncode(array_replace($key,['client_email'=>'incorrect@sistema-transporte-dec9d.iam.gserviceaccount.com'])));
+    try { $credentials->token(); throw new RuntimeException('Wrong account accepted'); }
+    catch (ApiError $error) { check($error->status===503 && $transport->requests===2,'Wrong account rejected before Google'); }
+} finally {
+    foreach (glob($folder.'/*') as $file) { unlink($file); }
+    rmdir($folder);
+}
+echo "NEUBOX Google credentials fixtures passed\n";

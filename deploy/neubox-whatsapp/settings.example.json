@@ -1,0 +1,8 @@
+{
+  "receipts": false,
+  "captureConsent": false,
+  "pilotSend": false,
+  "metaAppSecret": "",
+  "webhookVerifyToken": "",
+  "metaAccessToken": ""
+}

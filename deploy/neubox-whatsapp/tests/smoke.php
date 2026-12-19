@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace Triplogix\Whatsapp;
 use RuntimeException;
 
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook'] as $name) { require __DIR__."/../server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook','DispatchPilot'] as $name) { require __DIR__."/../server/$name.php"; }
 function check(bool $valid, string $message): void { if (!$valid) { throw new RuntimeException($message); } }
 final class FakeRepo implements Repository
 {
@@ -101,3 +101,63 @@ try {
     rmdir($folder);
 }
 echo "NEUBOX Google credentials fixtures passed\n";
+
+$folder=sys_get_temp_dir().'/triplogix-pilot-test-'.bin2hex(random_bytes(8));
+check(mkdir($folder,0700),'Private pilot test directory');
+try {
+    $fixtureRepo=new FakeRepo();
+    $routeId='ruta-ficticia-001'; $companyId='empresa-prueba-001'; $phone='526140000009';
+    $phoneHash=digest($phone); $event='servicio_programado';
+    $trip=new \DateTimeImmutable('tomorrow 10:00:00',new \DateTimeZone('America/Chihuahua'));
+    $date=$trip->format('Y-m-d'); $time=$trip->format('H:i');
+    $p=['name'=>'Pasajero de prueba','phone'=>$phone,'pickupTime'=>$time,'stopAddress'=>'Punto de prueba'];
+    $version=jsonEncode([$date,$time,$p['stopAddress']]);
+    $id=digest(jsonEncode(['v2',$routeId,$event,'passenger',$phone,$version]));
+    $body=['messaging_product'=>'whatsapp','recipient_type'=>'individual','to'=>$phone,'type'=>'template',
+        'biz_opaque_callback_data'=>$id,'template'=>['name'=>'triplogix_servicio_programado','language'=>['code'=>'es_MX'],
+          'components'=>[['type'=>'body','parameters'=>array_map(static fn($text)=>['type'=>'text','text'=>$text],
+              [$p['name'],$trip->format('d/m/Y'),$time,$p['stopAddress']])]]]];
+    $scope=['routeId'=>$routeId,'companyId'=>$companyId,'recipientHash'=>$phoneHash,'messageId'=>$id];
+    writePrivate($folder.'/whatsapp-pilot.json',jsonEncode($scope));
+    createRecord($fixtureRepo,'clientes',$companyId,['type'=>'Empresa','name'=>'Empresa de prueba','users'=>[$p]]);
+    createRecord($fixtureRepo,'rutas',$routeId,['clientId'=>$companyId,'client'=>'Empresa de prueba','status'=>'Pendiente',
+        'serviceType'=>'Programado','scheduledDate'=>$date,'passengerSchedule'=>[$p]]);
+    $transport=new class($body) implements Transport {
+        public int $requests=0;
+        public function __construct(private readonly array $expected) {}
+        public function send(string $method,string $url,array $headers=[],?string $body=null): array
+        {
+            $this->requests++;
+            check($method==='POST' && $url==='https://graph.facebook.com/'.Config::GRAPH.'/'.Config::PHONE_ID.'/messages','Pilot verified URL');
+            check(jsonObject($body ?? '')===$this->expected,'Pilot exact approved payload');
+            return ['status'=>200,'body'=>'{"messages":[{"id":"wamid.fixture-pilot"}]}'];
+        }
+    };
+    $enabled=['receipts'=>true,'pilotSend'=>true,'metaAppSecret'=>$secret,'webhookVerifyToken'=>$verify,'metaAccessToken'=>str_repeat('T',32)];
+    $pilot=new DispatchPilot(new Config($folder,$enabled),$fixtureRepo,$transport);
+    $identity=['uid'=>'dispatch-test','companies'=>[$companyId]];
+    $query=['action'=>'send','event'=>$event,'routeId'=>$routeId];
+    try { $pilot->run(['uid'=>'other','companies'=>[]],$query); throw new RuntimeException('Wrong company allowed'); }
+    catch (ApiError $error) { check($error->status===403,'Wrong company denied'); }
+    check($pilot->run($identity,$query)['results']===['unapproved'=>1],'Protected consent required');
+    createRecord($fixtureRepo,CONTROLS,consentSubject('passenger',$phoneHash),
+        ['active'=>true,'role'=>'passenger','phoneHash'=>$phoneHash,'version'=>1]);
+    check($pilot->run($identity,$query)['results']===['unapproved'=>1],'Approval required');
+    createRecord($fixtureRepo,'whatsappAutorizacionesV2',$id,['status'=>'approved','companyId'=>$companyId,
+        'legacyChecked'=>true,'approvedBy'=>'Fixture','consentReference'=>'Fixture','approvedAt'=>timestamp(),
+        'consentAt'=>gmdate('Y-m-d\TH:i:s\Z',time()-60),'expiresAt'=>gmdate('Y-m-d\TH:i:s\Z',time()+300),
+        'fingerprint'=>digest(jsonEncode([$companyId,$routeId,$event,'passenger',$body]))]);
+    check($pilot->run($identity,array_replace($query,['action'=>'inspect']))['eligible']===1 && $transport->requests===0,'Inspection never sends');
+    check($pilot->run($identity,$query)['results']===['accepted'=>1],'Pilot accepted');
+    check($pilot->run($identity,$query)['results']===['duplicate'=>1] && $transport->requests===1,'Pilot sends once');
+    $callback=['object'=>'whatsapp_business_account','entry'=>[['id'=>Config::WABA,'changes'=>[['field'=>'messages','value'=>[
+        'metadata'=>['phone_number_id'=>Config::PHONE_ID],'statuses'=>[['id'=>'wamid.fixture-pilot','status'=>'delivered',
+            'timestamp'=>(string)time(),'biz_opaque_callback_data'=>$id]],
+    ]]]]]];
+    deliver(new Webhook(new Config($folder,$enabled),$fixtureRepo),$callback,$secret);
+    check($fixtureRepo->get(LEDGER,$id)->data['status']==='delivered','Pilot correlates its delivery');
+} finally {
+    foreach (glob($folder.'/*') as $file) { unlink($file); }
+    rmdir($folder);
+}
+echo "NEUBOX controlled send fixtures passed\n";

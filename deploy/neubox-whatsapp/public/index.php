@@ -10,7 +10,7 @@ header('Referrer-Policy: no-referrer');
 // Keep this directory outside the domain document root. Never allow request parameters to select it.
 $private=dirname(__DIR__) . '/private';
 $server=dirname(__DIR__) . '/server';
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','Sheets'] as $name) { require "$server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','DispatchPilot','Sheets'] as $name) { require "$server/$name.php"; }
 
 function reply(int $status, array|string|null $result): never
 {
@@ -65,7 +65,8 @@ try {
         $meta=$settings->secret('metaAccessToken')!=='';
         $hook=$settings->secret('metaAppSecret')!=='' && $settings->secret('webhookVerifyToken')!=='';
         reply(200,['configured'=>$firebase&&$meta&&$hook,'metaConfigured'=>$meta,'firebaseConfigured'=>$firebase,
-            'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,'live'=>false]);
+            'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,
+            'pilot'=>$firebaseMode==='service_account' && DispatchPilot::available($settings),'live'=>false]);
     }
     $settings=Config::load($private,$_SERVER['DOCUMENT_ROOT']);
     $transport=new CurlTransport(); $credentials=new GoogleCredentials($settings,$transport); $repo=new Firestore($transport,$credentials);
@@ -81,12 +82,18 @@ try {
         requireThat($settings->enabled('receipts') && $settings->enabled('captureConsent'),503,'Captura de consentimiento desactivada');
         reply(200,(new ConsentState($repo))->check(jsonObject(readBody(1024))));
     }
-    requireThat(($_GET['session'] ?? '')==='1' || ($_GET['history'] ?? '')==='1',409,'Envíos reales desactivados');
+    $session=($_GET['session'] ?? '')==='1';
+    $history=($_GET['history'] ?? '')==='1';
+    requireThat($session || $history || DispatchPilot::available($settings),409,'Envíos reales desactivados');
     $identity=(new FirebaseIdentity($transport,$credentials,$settings))->verify($_SERVER['HTTP_AUTHORIZATION'] ?? '');
-    if (($_GET['session'] ?? '')==='1') {
+    if ($session) {
         reply(200,['verified'=>true,'role'=>'dispatcher','companyCount'=>count($identity['companies'])]);
     }
     $query=jsonObject(readBody(1024)); $route=$query['routeId'] ?? null;
+    if (!$history) {
+        requireThat($credentials->mode()==='service_account',503,'Se requiere la cuenta de servicio renovable');
+        reply(200,(new DispatchPilot($settings,$repo,$transport))->run($identity,$query));
+    }
     requireThat(($query['action'] ?? '')==='history' && is_string($route) && preg_match('/^[A-Za-z0-9_-]{10,128}$/D',$route)===1,
         400,'Solicitud inválida');
     $fields=array_flip(['event','recipientType','recipientSuffix','status','attempts','createdAt','acceptedAt','sentAt','deliveredAt','readAt','failedAt']);

@@ -40,6 +40,11 @@ final class DispatchPilot
             && is_string($recipientHash) && preg_match('/^[a-f0-9]{64}$/D',$recipientHash)===1,
             403,'La ruta no pertenece al piloto autorizado');
         $role=$event===self::DRIVER_EVENT ? 'driver' : 'passenger';
+        if ($action==='send' && CloudflareQueue::configured($this->config)) {
+            requireThat(CloudflareQueue::healthy($this->config),503,'Recepción de WhatsApp pendiente de verificación');
+            $queue=new CloudflareQueue($this->config,$this->http,new Webhook($this->config,$this->repo));
+            requireThat($queue->drain(2)['healthy'],503,'Hay eventos de WhatsApp pendientes; intenta después');
+        }
         $candidate=$this->eligible($routeId,$companyId,$recipientHash,$event,$role);
         if ($candidate && $candidate['id']!==($notice['messageId'] ?? null)) { $candidate=null; }
         if ($action==='inspect') {

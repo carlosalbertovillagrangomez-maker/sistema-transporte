@@ -23,6 +23,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: node --test deploy/cloudflare-whatsapp/worker.test.mjs
       - run: node --test tests/*.test.js
       - run: npm run build
       - run: python3 deploy/neubox-whatsapp/package.py /tmp/TRIPLOGIX_NEUBOX_WHATSAPP.zip

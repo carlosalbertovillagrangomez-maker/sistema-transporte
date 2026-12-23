@@ -12,7 +12,7 @@ final class CurlTransport implements Transport
         $sheets = $method === 'GET' && is_string($host) && ($host === 'docs.google.com' || str_ends_with($host, '.googleusercontent.com'));
         $maximum = $sheets ? 8000000 : 1048576;
         requireThat(parse_url($url, PHP_URL_SCHEME) === 'https' && ($sheets || in_array($host, [
-            'graph.facebook.com', 'oauth2.googleapis.com', 'www.googleapis.com', 'firestore.googleapis.com', 'identitytoolkit.googleapis.com'
+            'graph.facebook.com', 'oauth2.googleapis.com', 'www.googleapis.com', 'firestore.googleapis.com', 'identitytoolkit.googleapis.com', 'api.cloudflare.com'
         ], true)) && parse_url($url, PHP_URL_USER) === null && parse_url($url, PHP_URL_PORT) === null, 500, 'Destino HTTPS no permitido');
         $handle = curl_init($url);
         $responseBody = ''; $responseHeaders = [];

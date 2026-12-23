@@ -10,7 +10,7 @@ header('Referrer-Policy: no-referrer');
 // Keep this directory outside the domain document root. Never allow request parameters to select it.
 $private=dirname(__DIR__) . '/private';
 $server=dirname(__DIR__) . '/server';
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','DispatchPilot','Sheets'] as $name) { require "$server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','CloudflareQueue','DispatchPilot','Sheets'] as $name) { require "$server/$name.php"; }
 
 function reply(int $status, array|string|null $result): never
 {
@@ -66,7 +66,9 @@ try {
         $hook=$settings->secret('metaAppSecret')!=='' && $settings->secret('webhookVerifyToken')!=='';
         reply(200,['configured'=>$firebase&&$meta&&$hook,'metaConfigured'=>$meta,'firebaseConfigured'=>$firebase,
             'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,
-            'pilot'=>$firebaseMode==='service_account' && DispatchPilot::available($settings),'live'=>false]);
+            'pilot'=>$firebaseMode==='service_account' && DispatchPilot::available($settings),'live'=>false,
+            'cloudflareQueueConfigured'=>CloudflareQueue::configured($settings),
+            'cloudflareQueueHealthy'=>CloudflareQueue::healthy($settings)]);
     }
     $settings=Config::load($private,$_SERVER['DOCUMENT_ROOT']);
     $transport=new CurlTransport(); $credentials=new GoogleCredentials($settings,$transport); $repo=new Firestore($transport,$credentials);

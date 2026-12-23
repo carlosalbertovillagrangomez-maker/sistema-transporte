@@ -17,4 +17,6 @@ with ZipFile(args.output, 'w', ZIP_DEFLATED) as archive:
             if file.is_file() and not file.is_symlink():
                 archive.write(file, f'{destination}/{file.relative_to(base).as_posix()}')
     archive.write(source / 'settings.example.json', 'settings.example.json')
+    archive.write(source / 'cloudflare-queue.example.json', 'cloudflare-queue.example.json')
+    archive.write(source.parent / 'cloudflare-whatsapp' / 'README.md', 'CLOUDFLARE.md')
     archive.write(source / 'README.md', 'README.md')

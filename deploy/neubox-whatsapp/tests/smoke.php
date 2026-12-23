@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace Triplogix\Whatsapp;
 use RuntimeException;
 
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook','DispatchPilot'] as $name) { require __DIR__."/../server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook','CloudflareQueue','DispatchPilot'] as $name) { require __DIR__."/../server/$name.php"; }
 function check(bool $valid, string $message): void { if (!$valid) { throw new RuntimeException($message); } }
 final class FakeRepo implements Repository
 {
@@ -55,6 +55,53 @@ $body['entry'][0]['changes'][0]['value']['statuses'][0]['status']='sent';
 deliver($hook,$body,$secret);
 check($fake->get(LEDGER,$sendId)->data['status']==='delivered','No downgrade');
 echo "NEUBOX webhook and consent fixtures passed\n";
+
+$folder=sys_get_temp_dir().'/triplogix-queue-test-'.bin2hex(random_bytes(8));
+check(mkdir($folder,0700),'Private queue test directory');
+try {
+    $queueSettings=['accountId'=>str_repeat('a',32),'queueId'=>str_repeat('b',32),'apiToken'=>str_repeat('T',40)];
+    writePrivate($folder.'/cloudflare-queue.json',jsonEncode($queueSettings));
+    $config=new Config($folder,['receipts'=>true,'captureConsent'=>true,'metaAppSecret'=>$secret]);
+    $repo=new FakeRepo(); $hook=new Webhook($config,$repo);
+    $code=str_repeat('c',32); $phone='526140000010';
+    $raw=jsonEncode(['object'=>'whatsapp_business_account','entry'=>[['id'=>Config::WABA,'changes'=>[['field'=>'messages','value'=>[
+        'metadata'=>['phone_number_id'=>Config::PHONE_ID], 'messages'=>[['type'=>'text','from'=>$phone,'timestamp'=>(string)time(),
+        'id'=>'wamid.queue-fixture','text'=>['body'=>"Acepto recibir avisos operativos de TRIPLOGIX por WhatsApp como pasajero. Código: $code"]]],
+    ]]]]]]);
+    $valid=jsonEncode(['version'=>1,'bodyBase64'=>base64_encode($raw),'signature'=>'sha256='.hash_hmac('sha256',$raw,$secret)]);
+    $bad=jsonEncode(['version'=>1,'bodyBase64'=>base64_encode($raw),'signature'=>'sha256='.str_repeat('0',64)]);
+    $http=new class($queueSettings) implements Transport {
+        public array $pending=[]; public array $acks=[]; public array $retries=[];
+        public function __construct(private readonly array $settings) {}
+        public function send(string $method,string $url,array $headers=[],?string $body=null): array {
+            check($method==='POST' && str_starts_with($url,'https://api.cloudflare.com/client/v4/accounts/'.$this->settings['accountId'].'/queues/'.$this->settings['queueId'].'/messages/'),'Fixed queue endpoint');
+            check(in_array('Authorization: Bearer '.$this->settings['apiToken'],$headers,true),'Queue-scoped token');
+            if (str_ends_with($url,'/pull')) {
+                $result=['message_backlog_count'=>count($this->pending),'messages'=>$this->pending]; $this->pending=[];
+            } else {
+                $input=jsonObject($body); $this->acks=array_merge($this->acks,$input['acks']); $this->retries=array_merge($this->retries,$input['retries']);
+                $result=['ackCount'=>count($input['acks']),'retryCount'=>count($input['retries'])];
+            }
+            return ['status'=>200,'body'=>jsonEncode(['success'=>true,'result'=>$result])];
+        }
+    };
+    $queue=new CloudflareQueue($config,$http,$hook);
+    $http->pending=[['lease_id'=>'valid-lease','body'=>$valid]];
+    $result=$queue->drain();
+    check($result['healthy'] && $result['processed']===1 && CloudflareQueue::healthy($config),'Queue consumed and zero backlog confirmed');
+    check((new ConsentState($repo))->check(['action'=>'status','role'=>'passenger','code'=>$code,'phoneHash'=>digest($phone)])['state']==='active','Queue registered signed consent');
+    check($http->acks===[['lease_id'=>'valid-lease']],'Acknowledged verified event');
+    $http->pending=[['lease_id'=>'bad-lease','body'=>$bad]];
+    $result=$queue->drain();
+    check(!$result['healthy'] && $result['retry']===1 && !CloudflareQueue::healthy($config),'Invalid event leaves queue unhealthy');
+    check($http->retries===[['lease_id'=>'bad-lease']],'Failed message retained for retry');
+    writePrivate($folder.'/cloudflare-queue-status.json',jsonEncode(['account'=>$queueSettings['accountId'],'queue'=>$queueSettings['queueId'],'lastHealthyAt'=>time()-86400]));
+    check($queue->drain()['gap'] && !CloudflareQueue::healthy($config),'Retention gap fails closed');
+} finally {
+    foreach (glob($folder.'/*') as $file) { unlink($file); }
+    rmdir($folder);
+}
+echo "NEUBOX Cloudflare Queue fixtures passed\n";
 
 $folder=sys_get_temp_dir().'/triplogix-google-test-'.bin2hex(random_bytes(8));
 check(mkdir($folder,0700),'Private test directory');

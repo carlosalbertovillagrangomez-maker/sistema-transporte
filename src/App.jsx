@@ -39,7 +39,7 @@ const getCountryFromTimezone = () => {
         const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
         if (/Bogota|Colombia/i.test(timezone)) return 'Colombia';
         if (/Mexico|Monterrey|Chihuahua|Tijuana|Hermosillo|Mazatlan|Merida|Cancun/i.test(timezone)) return 'México';
-    } catch (_) {}
+    } catch { /* Se conserva la zona horaria predeterminada de México. */ }
     return '';
 };
 
@@ -658,7 +658,7 @@ const getControlRoomAudioContext = () => {
             controlRoomAudioContext = new AudioContextClass();
         }
         return controlRoomAudioContext;
-    } catch (_) {
+    } catch {
         return null;
     }
 };
@@ -666,7 +666,7 @@ const getControlRoomAudioContext = () => {
 const primeControlRoomAudio = async () => {
     const context = getControlRoomAudioContext();
     if (context?.state === 'suspended') {
-        try { await context.resume(); } catch (_) {}
+        try { await context.resume(); } catch { /* Las alertas visuales siguen disponibles si el audio está bloqueado. */ }
     }
 };
 
@@ -795,11 +795,11 @@ function App() {
 
   const handleDispatcherLogin = useCallback((user) => {
       setCurrentUser(user);
-      try { localStorage.setItem('triplogix_dispatcher_session', JSON.stringify(user)); } catch (_) {}
+      try { localStorage.setItem('triplogix_dispatcher_session', JSON.stringify(user)); } catch { /* La sesión actual sigue disponible en memoria. */ }
   }, []);
 
   const handleDispatcherLogout = useCallback(() => {
-      try { localStorage.removeItem('triplogix_dispatcher_session'); } catch (_) {}
+      try { localStorage.removeItem('triplogix_dispatcher_session'); } catch { /* La sesión actual ya se cerró en memoria. */ }
       setCurrentUser(null);
   }, []);
 
@@ -1747,7 +1747,7 @@ const getFilteredAndSortedRoutes = () => {
                             onClick={() => {
                                 setMapExpanded(value => !value);
                                 setTimeout(() => {
-                                    try { window.google?.maps?.event?.trigger(mapRef.current, 'resize'); } catch (_) {}
+                                    try { window.google?.maps?.event?.trigger(mapRef.current, 'resize'); } catch { /* El mapa mantiene su vista actual si no acepta el ajuste de tamaño. */ }
                                 }, 120);
                             }}
                             className="bg-slate-900 text-white w-11 h-11 rounded-xl shadow-xl flex items-center justify-center hover:bg-slate-800 active:scale-95 transition"
@@ -2128,7 +2128,7 @@ const getFilteredAndSortedRoutes = () => {
                   onClick={() => setActiveTab(tab)}
                   className={`min-w-0 px-1 py-2 flex flex-col items-center justify-center gap-1 text-[9px] font-black ${activeTab === tab ? 'text-orange-400 bg-slate-900' : 'text-slate-400'}`}
               >
-                  <Icon className="w-4 h-4"/>
+                  {React.createElement(Icon, { className: 'w-4 h-4' })}
                   <span className="truncate w-full text-center">{label}</span>
               </button>
           ))}

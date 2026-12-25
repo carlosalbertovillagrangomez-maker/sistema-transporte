@@ -370,8 +370,6 @@ export default function Historial() {
 
   // === CARGAR DATOS ===
   useEffect(() => {
-    setIsLoadingRoutes(true);
-    setLoadError('');
     const unsubscribe = onSnapshot(
       collection(db, 'rutas'),
       {includeMetadataChanges:true},

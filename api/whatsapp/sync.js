@@ -95,7 +95,7 @@ export default async function handler(req,res){
   let requestedIds=[];
   if(direct){
     let body=req.body;
-    if(typeof body==='string'){try{body=JSON.parse(body);}catch(_){return res.status(400).json({error:'JSON inválido.'});}}
+    if(typeof body==='string'){try{body=JSON.parse(body);}catch{return res.status(400).json({error:'JSON inválido.'});}}
     requestedIds=body?.routeIds;
     if(!Array.isArray(requestedIds)||requestedIds.length<1||requestedIds.length>80||
       requestedIds.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_-]{10,128}$/.test(id))||
@@ -104,7 +104,7 @@ export default async function handler(req,res){
     }
   }
   let service;
-  try {service=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);}catch(_){return res.status(503).json({error:'FIREBASE_SERVICE_ACCOUNT_JSON inválido'});}
+  try {service=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);}catch{return res.status(503).json({error:'FIREBASE_SERVICE_ACCOUNT_JSON inválido'});}
   if(!service.project_id||!service.private_key||!service.client_email)return res.status(503).json({error:'Firebase service account incompleto'});
   try{
     const token=await rsaToken(service);

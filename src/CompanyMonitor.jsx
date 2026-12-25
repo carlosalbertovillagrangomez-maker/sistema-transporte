@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Building2, LogOut, MapPin, Navigation2, Clock, Car, Loader2, ShieldCheck } from 'lucide-react';
 import { GoogleMap, Marker, Polyline } from '@react-google-maps/api';
 import { db } from './firebase';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 
 const DEFAULT_CENTER = { lat: 19.4326, lng: -99.1332 };
+const EMPTY_ROUTES = [];
 const containerStyle = { width: '100%', height: '100%' };
 const ICON_START = 'http://maps.google.com/mapfiles/ms/icons/green-dot.png';
 const ICON_END = 'http://maps.google.com/mapfiles/ms/icons/red-dot.png';
@@ -70,58 +71,73 @@ const splitTrace = (path) => {
 const routeSortValue = (route) => getTimestampMs(route.actualStartTimestamp || route.scheduledDate || route.createdDate);
 
 export default function CompanyMonitor({ currentUser, onLogout, isLoaded }) {
-  const [routes, setRoutes] = useState([]);
-  const [selectedRouteId, setSelectedRouteId] = useState('');
-  const [selectedDriver, setSelectedDriver] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const mapRef = useRef(null);
+  const companyName = currentUser?.companyName || '';
+  const [routeSnapshot, setRouteSnapshot] = useState({ companyName: null, routes: EMPTY_ROUTES });
+  const [requestedRouteId, setSelectedRouteId] = useState('');
+  const [driverSnapshot, setDriverSnapshot] = useState({ driverId: null, data: null });
+  const [mapInstance, setMapInstance] = useState(null);
+  const routes = routeSnapshot.companyName === companyName ? routeSnapshot.routes : EMPTY_ROUTES;
+  const loading = Boolean(companyName) && routeSnapshot.companyName !== companyName;
+  const selectedRoute = routes.find(route => route.id === requestedRouteId) || routes[0] || null;
+  const selectedRouteId = selectedRoute?.id || '';
+  const driverId = selectedRoute?.driverId || null;
+  const selectedDriver = driverSnapshot.driverId === driverId ? driverSnapshot.data : null;
 
   useEffect(() => {
-    if (!currentUser?.companyName) return undefined;
-    setLoading(true);
-    const companyQuery = query(collection(db, 'rutas'), where('client', '==', currentUser.companyName));
-    return onSnapshot(companyQuery, snapshot => {
+    if (!companyName) return undefined;
+    let active = true;
+    const companyQuery = query(collection(db, 'rutas'), where('client', '==', companyName));
+    const unsubscribe = onSnapshot(companyQuery, snapshot => {
+      if (!active) return;
       const next = snapshot.docs
         .map(item => ({ id: item.id, ...item.data() }))
         .filter(item => !['Finalizado', 'Completado', 'Cancelado'].includes(item.status))
         .sort((a, b) => routeSortValue(b) - routeSortValue(a));
-      setRoutes(next);
-      setSelectedRouteId(previous => previous && next.some(item => item.id === previous) ? previous : (next[0]?.id || ''));
-      setLoading(false);
+      setRouteSnapshot({ companyName, routes: next });
     }, error => {
+      if (!active) return;
       console.error('Monitor empresa:', error);
-      setLoading(false);
+      setRouteSnapshot({ companyName, routes: EMPTY_ROUTES });
     });
-  }, [currentUser?.companyName]);
-
-  const selectedRoute = routes.find(route => route.id === selectedRouteId) || null;
+    return () => { active = false; unsubscribe(); };
+  }, [companyName]);
 
   useEffect(() => {
-    setSelectedDriver(null);
-    if (!selectedRoute?.driverId) return undefined;
-    return onSnapshot(doc(db, 'conductores', selectedRoute.driverId), snap => {
-      setSelectedDriver(snap.exists() ? { id: snap.id, ...snap.data() } : null);
+    if (!driverId) return undefined;
+    let active = true;
+    const unsubscribe = onSnapshot(doc(db, 'conductores', driverId), snap => {
+      if (active) setDriverSnapshot({
+        driverId,
+        data: snap.exists() ? { id: snap.id, ...snap.data() } : null
+      });
+    }, error => {
+      if (!active) return;
+      console.error('Monitor conductor:', error);
+      setDriverSnapshot({ driverId, data: null });
     });
-  }, [selectedRoute?.driverId]);
+    return () => { active = false; unsubscribe(); };
+  }, [driverId]);
 
-  const visibleRoutes = useMemo(() => routes, [routes]);
-
-  const plannedGeometry = selectedRoute ? getPlannedGeometry(selectedRoute) : [];
-  const liveGeometry = selectedRoute ? getLiveGeometry(selectedRoute) : [];
-  const traceSegments = selectedRoute ? splitTrace(selectedRoute.rutaReal) : [];
-  const driverPoint = normalizePoint(selectedDriver?.currentLocation) || normalizePoint(selectedRoute?.currentLocation);
+  const visibleRoutes = routes;
+  const plannedGeometry = useMemo(() => getPlannedGeometry(selectedRoute), [selectedRoute]);
+  const liveGeometry = useMemo(() => getLiveGeometry(selectedRoute), [selectedRoute]);
+  const traceSegments = useMemo(() => splitTrace(selectedRoute?.rutaReal), [selectedRoute?.rutaReal]);
+  const driverPoint = useMemo(() =>
+    normalizePoint(selectedDriver?.currentLocation) || normalizePoint(selectedRoute?.currentLocation),
+    [selectedDriver?.currentLocation, selectedRoute?.currentLocation]
+  );
   const center = driverPoint || normalizePoint(selectedRoute?.startCoords) || plannedGeometry[0] || DEFAULT_CENTER;
 
   useEffect(() => {
-    if (!mapRef.current || !window.google?.maps || !selectedRoute) return;
+    if (!mapInstance || !window.google?.maps || !selectedRoute) return;
     const points = [...plannedGeometry, ...traceSegments.flat(), ...liveGeometry];
     if (driverPoint) points.push(driverPoint);
     if (points.length > 1) {
       const bounds = new window.google.maps.LatLngBounds();
       points.forEach(point => bounds.extend(point));
-      mapRef.current.fitBounds(bounds, 50);
+      mapInstance.fitBounds(bounds, 50);
     }
-  }, [selectedRouteId, routes.length]);
+  }, [mapInstance, selectedRoute, plannedGeometry, traceSegments, liveGeometry, driverPoint]);
 
   return (
     <div className="h-[100dvh] bg-slate-950 flex flex-col overflow-hidden">
@@ -139,7 +155,7 @@ export default function CompanyMonitor({ currentUser, onLogout, isLoaded }) {
       <main className="flex-1 min-h-0 p-2 sm:p-3 md:p-4 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-3 overflow-y-auto xl:overflow-hidden">
         <div className="relative h-[52vh] min-h-[320px] xl:h-auto rounded-2xl overflow-hidden border border-slate-800 bg-slate-900">
           {isLoaded ? (
-            <GoogleMap mapContainerStyle={containerStyle} center={center} zoom={12} onLoad={map => { mapRef.current = map; }} options={{ streetViewControl: false, mapTypeControl: false, fullscreenControl: false, gestureHandling: 'greedy' }}>
+            <GoogleMap mapContainerStyle={containerStyle} center={center} zoom={12} onLoad={setMapInstance} onUnmount={() => setMapInstance(null)} options={{ streetViewControl: false, mapTypeControl: false, fullscreenControl: false, gestureHandling: 'greedy' }}>
               {plannedGeometry.length > 1 && <Polyline path={plannedGeometry} options={{ strokeColor: '#475569', strokeOpacity: 0.8, strokeWeight: 8, zIndex: 1 }}/>} 
               {traceSegments.map((segment, index) => <Polyline key={index} path={segment} options={{ strokeColor: '#2563eb', strokeOpacity: 0.95, strokeWeight: 5, zIndex: 3 }}/>) }
               {liveGeometry.length > 1 && <Polyline path={liveGeometry} options={{ strokeColor: '#f97316', strokeOpacity: 0.98, strokeWeight: 5, zIndex: 2 }}/>} 

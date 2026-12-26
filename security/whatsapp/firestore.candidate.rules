@@ -1,0 +1,34 @@
+// Migration proposal, emulator only. DO NOT deploy to the shared operational project.
+// Cliente and Conductor still need an authenticated access policy before migration.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function dispatcher(companyId) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.triplogixRole == 'dispatcher'
+        && request.auth.token.triplogixCompanyIds is list
+        && companyId is string
+        && companyId in request.auth.token.triplogixCompanyIds;
+    }
+    // Operator reads require an unambiguous, persisted company ID.
+    // Operational mutations and consent evidence need a trusted backend in this proposal.
+    match /rutas/{routeId} {
+      allow read: if dispatcher(resource.data.clientId);
+      allow write: if false;
+    }
+    match /clientes/{companyId} {
+      allow read: if dispatcher(companyId);
+      allow write: if false;
+    }
+    // Credentials, consent, opt-outs and all ledgers are server-only.
+    match /conductores/{id} { allow read, write: if false; }
+    match /administradores/{id} { allow read, write: if false; }
+    match /integraciones/{id} { allow read, write: if false; }
+    match /whatsappEnvios/{id} { allow read, write: if false; }
+    match /whatsappEnviosV2/{id} { allow read, write: if false; }
+    match /whatsappBajasV2/{id} { allow read, write: if false; }
+    match /whatsappAutomationRunsV2/{id} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

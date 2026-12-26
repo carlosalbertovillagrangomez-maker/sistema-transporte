@@ -1,0 +1,21 @@
+# Despachador TRIPLOGIX en NEUBOX
+
+Paquete de validación paralela para PHP 8.2 o posterior con cURL y OpenSSL. La raíz del subdominio debe apuntar exclusivamente al directorio `public/`. `server/` y `private/` quedan al mismo nivel que `public/`. Mantén `private/` con permisos 0700 y los archivos de configuración con 0600.
+
+Generar el paquete en el repositorio con `npm ci`, `npm run build` y `python3 deploy/neubox-whatsapp/package.py /ruta/TRIPLOGIX_NEUBOX_WHATSAPP.zip`. El paquete contiene la interfaz, las rutas de prueba de WhatsApp y el código PHP. La raíz de prueba puede abrirse en paralelo al Despachador actual. El paquete incluye la exportación por enlace de Google Sheets. Hace falta comprobarla desde el nuevo dominio junto con los demás flujos antes del cambio de URL para los operadores.
+
+`/api/whatsapp/health` permite comprobar el runtime sin credenciales. El diagnóstico y los ejemplos sintéticos se consultan en `/api/whatsapp/sync`. La recepción verifica la firma del cuerpo y el número exacto de TRIPLOGIX. El historial comprueba la cuenta vigente de Firebase y el alcance de empresas. La captura, el retiro del consentimiento y la deduplicación escriben en colecciones protegidas. Este candidato tiene la salida de mensajes desactivada.
+
+Para operar de forma continua, instala la clave JSON de `triplogix-whatsapp@sistema-transporte-dec9d.iam.gserviceaccount.com` como `private/google-service-account.json` con permisos `0600`. PHP solicita tokens OAuth de corta duración y los renueva cuando faltan 90 segundos o menos para vencer. La caché se guarda fuera de la raíz pública, con permisos `0600`. Al rotar la clave, el cambio de identificador invalida la caché. Durante una prueba rápida, si no existe la clave, se conserva el soporte para `private/google-token.json` de hasta 900 segundos. El diagnóstico indica `firebaseMode: service_account` al reconocer la clave y no se comunica con Google. Para comprobar el intercambio y los permisos reales, un operador autorizado debe iniciar sesión en `/#activar-whatsapp` y pulsar «Comprobar mis permisos».
+
+`settings.example.json` documenta los parámetros que se introducen directamente en `private/settings.json`. Las opciones `receipts` y `captureConsent` quedan apagadas durante la prueba pública. Mantén el webhook vigente hasta que el nuevo responda con HTTPS válido, desafío correcto y eventos de una cuenta de prueba. Los envíos y los cambios de facturación requieren los controles de consentimiento, costos y entrega definidos para TRIPLOGIX.
+
+## Piloto de avisos manuales
+
+El servidor de NEUBOX permite hasta dos avisos manuales para una sola ruta y empresa. `servicio_programado` requiere un pasajero inequívoco en la ruta y la empresa. `ruta_asignada` requiere un conductor con una oferta reciente y pendiente. Cada aviso exige consentimiento protegido por rol y su propia aprobación. El administrador prepara las autorizaciones con `scripts/prepare-whatsapp-approval.mjs` y guarda `private/whatsapp-pilot.json` (`0600`) con `routeId`, `companyId` y `notices`, un objeto indexado por evento. Cada evento contiene `recipientHash` (SHA‑256 del teléfono normalizado) y `messageId` (el `documentId` del script). El formato anterior sigue disponible exclusivamente para el aviso al pasajero.
+
+Después de verificar el webhook del número y su destino, `pilotSend: true` y `receipts: true` habilitan solo el piloto manual con la cuenta de servicio renovable. En Planificación, abre la ruta designada, selecciona WhatsApp, consulta elegibilidad y envía una vez. Se guarda un registro antes de llamar a Meta y se asocia con las notificaciones firmadas; los resultados inciertos requieren revisión humana. Mantén `pilotSend` apagado hasta completar la preparación. `live` y la automatización permanecen apagados en esta versión de NEUBOX.
+
+## Recepción alternativa con Cloudflare Free
+
+La instalación puede recuperar eventos firmados mediante una cola HTTP pull, utilizando el mismo procesamiento PHP. Consulta [la configuración y pruebas](../cloudflare-whatsapp/README.md) (`CLOUDFLARE.md` en el paquete). Cuando existe `private/cloudflare-queue.json`, los envíos del piloto comprueban que la cola esté sana y procesan los eventos disponibles antes de evaluar el consentimiento.

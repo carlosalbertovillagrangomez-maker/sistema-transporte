@@ -1,0 +1,18 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Transitional rules for the shared database while legacy apps migrate to Firebase Auth.
+    // The WhatsApp state and connectivity marker are accessed only by the server through IAM.
+    match /{rootCollection}/{document=**} {
+      allow read, write: if !(rootCollection in [
+        'whatsappEnviosV2',
+        'whatsappBajasV2',
+        'whatsappAutomationRunsV2',
+        'whatsappAutorizacionesV2',
+        'whatsappControlesV2',
+        '_triplogix_whatsapp_connectivity'
+      ]);
+    }
+  }
+}

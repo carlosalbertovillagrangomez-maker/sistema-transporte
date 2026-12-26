@@ -1,4 +1,5 @@
 import React,{useState,useEffect} from 'react';
+import {whatsappApiUrl} from './TripLogixWhatsAppEndpoint.js';
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut,sendPasswordResetEmail,sendEmailVerification,reload,createUserWithEmailAndPassword,updateProfile} from 'firebase/auth';
 export const whatsappAuth=()=>getAuth();
 export async function whatsappRequest(body){
@@ -7,7 +8,7 @@ export async function whatsappRequest(body){
  await reload(user);
  if(!user.emailVerified)throw new Error('Verifica tu correo antes de utilizar WhatsApp.');
  const endpoint=body.action==='history'?'/api/whatsapp/sync?history=1':'/api/whatsapp/sync';
- const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body)});
+ const r=await fetch(whatsappApiUrl(endpoint),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body)});
  const data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo consultar WhatsApp.');return data;
 }
 export function WhatsAppSecureLogin({allowEnrollment=false}){
@@ -47,7 +48,7 @@ export function WhatsAppSecureLogin({allowEnrollment=false}){
  async function checkPermissions(){
   if(!user)return;setBusy(true);setMessage('');
   try{
-   const result=await fetch('/api/whatsapp/sync?session=1',{method:'POST',headers:{Authorization:'Bearer '+await user.getIdToken(true)}});
+   const result=await fetch(whatsappApiUrl('/api/whatsapp/sync?session=1'),{method:'POST',headers:{Authorization:'Bearer '+await user.getIdToken(true)}});
    const data=await result.json();
    if(!result.ok){setMessage(result.status===403?'Tu correo necesita autorización administrativa antes de acceder a las empresas.':data.error||'No se pudo comprobar el acceso.');return;}
    setMessage(`Acceso confirmado para ${data.companyCount} empresas autorizadas.`);

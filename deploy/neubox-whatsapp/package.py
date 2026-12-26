@@ -20,3 +20,6 @@ with ZipFile(args.output, 'w', ZIP_DEFLATED) as archive:
     archive.write(source / 'cloudflare-queue.example.json', 'cloudflare-queue.example.json')
     archive.write(source.parent / 'cloudflare-whatsapp' / 'README.md', 'CLOUDFLARE.md')
     archive.write(source / 'README.md', 'README.md')
+
+    archive.write(source / 'whatsapp-automation.example.json', 'whatsapp-automation.example.json')
+    archive.write(source / 'AUTOMATIZACION_QA.md', 'AUTOMATIZACION_QA.md')

@@ -66,6 +66,13 @@ final class DispatchPilot
             $this->finish($id,['status'=>'rejected','errorCode'=>'APPROVAL_CHANGED']);
             return ['eligible'=>0,'results'=>['unapproved'=>1]];
         }
+        return ['eligible'=>1,'results'=>[$this->sendClaimed($candidate)=>1]];
+    }
+
+    /** Only call after an atomic ledger reservation and a final server-side eligibility check. */
+    public function sendClaimed(array $candidate): string
+    {
+        $id=$candidate['id'];
         try {
             $response=$this->http->send('POST','https://graph.facebook.com/'.Config::GRAPH.'/'.Config::PHONE_ID.'/messages',
                 ['Authorization: Bearer '.$this->config->secret('metaAccessToken'),'Content-Type: application/json'],
@@ -73,20 +80,29 @@ final class DispatchPilot
             $data=jsonObject($response['body']);
         } catch (\Throwable) {
             $this->finish($id,['status'=>'unknown','errorCode'=>'NETWORK_UNCERTAIN']);
-            return ['eligible'=>1,'results'=>['unknown'=>1]];
+            return 'unknown';
         }
         $wamid=$data['messages'][0]['id'] ?? null;
         if ($response['status']===200 && is_string($wamid) && preg_match('/^wamid\.[A-Za-z0-9_+\/=\-]{1,512}$/D',$wamid)===1) {
             $this->finish($id,['status'=>'accepted','wamid'=>$wamid,'acceptedAt'=>timestamp()]);
-            return ['eligible'=>1,'results'=>['accepted'=>1]];
+            return 'accepted';
         }
         $code=$data['error']['code'] ?? $response['status'];
         $state=$response['status']>=400 && $response['status']<500 ? 'rejected' : 'unknown';
         $this->finish($id,['status'=>$state,'errorCode'=>is_numeric($code)?(string)$code:'META_RESPONSE']);
-        return ['eligible'=>1,'results'=>[$state=>1]];
+        return $state;
     }
 
-    private function eligible(string $routeId,string $companyId,string $recipientHash,string $event,string $role): ?array
+    /** Candidate derivation only; the automated path requires a separate protected roster and policy. */
+    public function automaticCandidate(string $routeId,string $companyId,string $recipientHash,string $event,string $role): ?array
+    {
+        requireThat(($event===self::EVENT && $role==='passenger') || ($event===self::DRIVER_EVENT && $role==='driver'),400,'Evento no permitido');
+        return $this->eligible($routeId,$companyId,$recipientHash,$event,$role,false);
+    }
+
+    public function rejectClaimed(string $id): void { $this->finish($id,['status'=>'rejected','errorCode'=>'AUTOMATION_CHANGED']); }
+
+    private function eligible(string $routeId,string $companyId,string $recipientHash,string $event,string $role,bool $approvalRequired=true): ?array
     {
         $route=$this->repo->get('rutas',$routeId,false)?->data;
         $company=$this->repo->get('clientes',$companyId,false)?->data;
@@ -104,10 +120,16 @@ final class DispatchPilot
             'biz_opaque_callback_data'=>$id,'template'=>['name'=>'triplogix_'.$event,'language'=>['code'=>'es_MX'],
                 'components'=>[['type'=>'body','parameters'=>array_map(static fn(string $text): array=>['type'=>'text','text'=>$text],$params)]]]];
         $consent=$this->repo->get(CONTROLS,consentSubject($role,$recipientHash),false)?->data;
-        $approval=$this->repo->get('whatsappAutorizacionesV2',$id,false)?->data;
+        $approval=$approvalRequired ? $this->repo->get('whatsappAutorizacionesV2',$id,false)?->data : null;
         if (($consent['version'] ?? null)!==1 || ($consent['active'] ?? null)!==true
             || ($consent['role'] ?? null)!==$role || ($consent['phoneHash'] ?? null)!==$recipientHash
-            || $this->repo->get(BLOCKS,$recipientHash,false) || ($approval['status'] ?? null)!=='approved'
+            || $this->repo->get(BLOCKS,$recipientHash,false)) { return null; }
+        if (!$approvalRequired) {
+            if (!is_int($consent['at'] ?? null) || $consent['at']<=0 || $consent['at']>nowMillis()
+                || !is_string($consent['eventId'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D',$consent['eventId'])) { return null; }
+            return ['id'=>$id,'version'=>$version,'body'=>$body,'consentEvent'=>$consent['eventId']];
+        }
+        if (($approval['status'] ?? null)!=='approved'
             || ($approval['companyId'] ?? null)!==$companyId || ($approval['legacyChecked'] ?? null)!==true
             || ($approval['fingerprint'] ?? null)!==digest(jsonEncode([$companyId,$routeId,$event,$role,$body]))
             || self::clean($approval['approvedBy'] ?? '')==='' || self::clean($approval['consentReference'] ?? '')==='') { return null; }

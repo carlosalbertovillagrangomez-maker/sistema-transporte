@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace Triplogix\Whatsapp;
 use RuntimeException;
 
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook','CloudflareQueue','DispatchPilot'] as $name) { require __DIR__."/../server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','Consent','Webhook','CloudflareQueue','DispatchPilot','DispatchAutomation'] as $name) { require __DIR__."/../server/$name.php"; }
 function check(bool $valid, string $message): void { if (!$valid) { throw new RuntimeException($message); } }
 final class FakeRepo implements Repository
 {
@@ -20,6 +20,10 @@ final class FakeRepo implements Repository
             ['collection'=>$collection,'id'=>$id,'fields'=>$fields,'version'=>$version]=$write;
             $before=$this->get($collection,$id,false);
             requireThat($before?->version===$version,409,'Conflicto');
+        }
+        foreach ($writes as $write) {
+            ['collection'=>$collection,'id'=>$id,'fields'=>$fields]=$write;
+            $before=$this->get($collection,$id,false);
             $this->docs[$collection][$id]=new Document($collection,$id,array_replace($before?->data??[],$fields),(string)++$this->version);
         }
     }
@@ -248,3 +252,64 @@ try {
     rmdir($folder);
 }
 echo "NEUBOX controlled send fixtures passed\n";
+
+$folder=sys_get_temp_dir().'/triplogix-auto-test-'.bin2hex(random_bytes(8));
+check(mkdir($folder,0700),'Private automation test');
+try {
+    $repo=new FakeRepo(); $company='empresa-auto-001'; $route='ruta-auto-00001'; $driverId='conductor-auto-001';
+    $phone='526140000030'; $hash=digest($phone); $eventId=digest('consent-fixture'); 
+    $q=['accountId'=>str_repeat('a',32),'queueId'=>str_repeat('b',32),'apiToken'=>str_repeat('T',40)];
+    writePrivate($folder.'/cloudflare-queue.json',jsonEncode($q));
+    writePrivate($folder.'/cloudflare-queue-status.json',jsonEncode(['queue'=>$q['queueId'],'account'=>$q['accountId'],
+        'checkedAt'=>time(),'lastHealthyAt'=>time(),'healthy'=>true]));
+    writePrivate($folder.'/whatsapp-automation.json',jsonEncode(['startAt'=>gmdate('Y-m-d\TH:i:s\Z',time()-120),
+        'expiresAt'=>gmdate('Y-m-d\TH:i:s\Z',time()+3600),'companyIds'=>[$company],'maxDailyMessages'=>1]));
+    $enabled=['automationSend'=>true,'receipts'=>true,'captureConsent'=>true,'metaAccessToken'=>str_repeat('T',32),
+        'metaAppSecret'=>$secret,'webhookVerifyToken'=>$verify];
+    $config=new Config($folder,$enabled);
+    $transport=new class implements Transport {
+        public int $sends=0; public array $bodies=[];
+        public function send(string $method,string $url,array $headers=[],?string $body=null): array {
+            if (str_starts_with($url,'https://api.cloudflare.com/') && str_ends_with($url,'/pull')) {
+                return ['status'=>200,'body'=>jsonEncode(['success'=>true,'result'=>['message_backlog_count'=>0,'messages'=>[]]])];
+            }
+            check($method==='POST' && $url==='https://graph.facebook.com/'.Config::GRAPH.'/'.Config::PHONE_ID.'/messages','Fixed automatic sender');
+            $this->sends++; $this->bodies[]=jsonObject($body ?? '');
+            return ['status'=>200,'body'=>jsonEncode(['messages'=>[['id'=>'wamid.auto-'.$this->sends]]])];
+        }
+    };
+    $date=(new \DateTimeImmutable('tomorrow',new \DateTimeZone('America/Chihuahua')))->format('Y-m-d');
+    $p=['passengerName'=>'Pasajero de prueba','phone'=>$phone,'pickupTime'=>'10:00','stopAddress'=>'Punto de prueba'];
+    $r=['client'=>'Empresa de prueba','clientId'=>$company,'driverId'=>$driverId,'ofertaPara'=>$driverId,
+        'ofertaEstado'=>'Pendiente','ofertaTiempo'=>nowMillis(),'status'=>'Aceptada','serviceType'=>'Programado','serviceCountry'=>'mx',
+        'scheduledDate'=>$date,'finalDate'=>$date,'scheduledTime'=>'10:00','startTime'=>'10:00','tripDirection'=>'Ida',
+        'createdDate'=>timestamp(),'tripSource'=>'dispatcher','createdBy'=>'dispatcher','passengerSchedule'=>[$p]];
+    $identity=['uid'=>'operator-001','companies'=>[$company]];
+    createRecord($repo,'clientes',$company,['type'=>'Empresa','name'=>'Empresa de prueba','users'=>[['name'=>'Pasajero de prueba','phone'=>$phone]]]);
+    createRecord($repo,'conductores',$driverId,['name'=>'fixture@example.invalid','phone'=>$phone]);
+    createRecord($repo,'rutas',$route,$r);
+    $input=['action'=>'autoDispatch','routeId'=>$route,'routeSeal'=>DispatchAutomation::routeSeal($route,$r)];
+    check(DispatchAutomation::policy(new Config($folder,array_replace($enabled,['automationSend'=>false])))===null,'Off switch');
+    $auto=new DispatchAutomation($config,$repo,$transport);
+    try { $auto->run(['uid'=>'other','companies'=>[]],$input); throw new RuntimeException('Wrong company allowed'); }
+    catch(ApiError $e){check($e->status===403,'Wrong company denied');}
+    try { $auto->run($identity,array_replace($input,['routeSeal'=>str_repeat('0',64)])); throw new RuntimeException('Wrong snapshot accepted'); }
+    catch(ApiError $e){check($e->status===403,'Changed route blocked');}
+    check($auto->run($identity,$input)['results']['unapproved']===2 && $transport->sends===0,'No registry, no sends');
+    foreach (['passenger','driver'] as $role) {
+        createRecord($repo,CONTROLS,consentSubject($role,$hash),['role'=>$role,'phoneHash'=>$hash,'active'=>true,
+            'version'=>1,'at'=>nowMillis()-1000,'eventId'=>$eventId]);
+        createRecord($repo,CONTROLS,'auto_contact_'.digest(jsonEncode([$company,$role,$hash])),[
+            'active'=>true,'companyId'=>$company,'role'=>$role,'phoneHash'=>$hash,'consentEvent'=>$eventId,
+            'recordName'=>$role==='passenger'?'Pasajero de prueba':'fixture@example.invalid',
+            'displayName'=>$role==='passenger'?'Pasajero de prueba':'Conductor de prueba']);
+    }
+    $result=$auto->run($identity,$input)['results'];
+    check($result['accepted']===1 && $result['limited']===1 && $transport->sends===1,'Global daily cap counts attempts');
+    $result=$auto->run($identity,$input)['results'];
+    check($result['duplicate']===1 && $transport->sends===1,'No duplicate resend');
+} finally {
+    foreach (glob($folder.'/*') as $file) { unlink($file); }
+    rmdir($folder);
+}
+echo "NEUBOX automatic dispatch fixtures passed\n";

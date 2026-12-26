@@ -12,6 +12,7 @@ import {planFingerprint} from './triplogixLiveProgram.js';
 import TripLogixExcelImporter from './TripLogixExcelImporter';
 import TripLogixOperationalImporter from './TripLogixOperationalImporter';
 import TripLogixWhatsAppActions from './TripLogixWhatsAppActions';
+import {notifyNewRoutes} from './TripLogixWhatsAppAutoDispatch.js';
 import TripLogixQuickDriver from './TripLogixQuickDriver';
 import TripLogixAIAssistant from './TripLogixAIAssistant';
 import TripLogixCorporatePlanner from './TripLogixCorporatePlanner.jsx';
@@ -2387,9 +2388,10 @@ export default function Planificacion() {
               };
 
               const created = await addDoc(collection(db, "rutas"), newTrip);
-              createdRouteIds.push(created.id);
+              createdRouteIds.push({routeId:created.id,route:newTrip});
           }
-          alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas. Los avisos WhatsApp se revisan desde cada ruta guardada.`);
+          const noticeSummary = await notifyNewRoutes(createdRouteIds);
+          alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas.${noticeSummary}`);
           setShowCarpoolModal(false);
       } catch(e) {
           console.error(e);
@@ -3177,7 +3179,7 @@ export default function Planificacion() {
                   </div>
 
                   <div className="p-3 sm:p-4 border-t border-slate-100 bg-white flex flex-wrap justify-end gap-2 sm:gap-3 shrink-0 shadow-[0_-10px_15px_rgba(0,0,0,0.05)] z-10">
-                      {carpoolStep===2&&<p className="mr-auto text-xs text-slate-500">WhatsApp: revisa los avisos desde las rutas guardadas. No se enviarán automáticamente.</p>}
+                      {carpoolStep===2&&<p className="mr-auto text-xs text-slate-500">WhatsApp: si la automatización está habilitada, se enviarán avisos a los contactos autorizados al confirmar. Pueden generar cargos de Meta.</p>}
                       <button onClick={() => setShowCarpoolModal(false)} className="px-6 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancelar</button>
                       {carpoolStep === 2 && (
                           <button disabled={dispatchingGroups || fetchingRealRoutes} onClick={handleConfirmAndDispatch} className="px-8 py-2.5 text-sm font-black text-white bg-orange-500 hover:bg-orange-600 rounded-lg shadow-xl shadow-orange-500/30 transition flex items-center gap-2 disabled:opacity-50"><Wand2 className="w-4 h-4"/> {dispatchingGroups ? "Guardando rutas..." : "Confirmar y Despachar"}</button>

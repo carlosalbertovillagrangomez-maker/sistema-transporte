@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import {whatsappApiUrl} from './TripLogixWhatsAppEndpoint.js';
 import { WhatsAppSecureLogin, whatsappRequest } from './TripLogixWhatsAppAuth.jsx';
 
 export const eventLabels = {
@@ -32,7 +33,7 @@ export default function TripLogixWhatsAppActions({ route }) {
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    fetch('/api/whatsapp/sync?check=1', { signal: controller.signal })
+    fetch(whatsappApiUrl('/api/whatsapp/sync?check=1'), { signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error('El servidor de WhatsApp no está disponible.');
         return response.json();

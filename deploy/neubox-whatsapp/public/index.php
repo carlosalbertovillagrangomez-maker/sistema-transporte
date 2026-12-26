@@ -10,7 +10,7 @@ header('Referrer-Policy: no-referrer');
 // Keep this directory outside the domain document root. Never allow request parameters to select it.
 $private=dirname(__DIR__) . '/private';
 $server=dirname(__DIR__) . '/server';
-foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','CloudflareQueue','DispatchPilot','Sheets'] as $name) { require "$server/$name.php"; }
+foreach (['Support','Http','Config','GoogleCredentials','Firestore','FirebaseIdentity','Consent','Webhook','CloudflareQueue','DispatchPilot','DispatchAutomation','Sheets'] as $name) { require "$server/$name.php"; }
 
 function reply(int $status, array|string|null $result): never
 {
@@ -43,6 +43,20 @@ try {
         exit;
     }
     requireThat(in_array($path,['/api/whatsapp/sync','/api/whatsapp/consent','/api/whatsapp/webhook'],true),404,'Ruta API inexistente');
+    if ($path==='/api/whatsapp/sync') {
+        // Cross-platform clients use the same PHP backend and present the same Firebase ID token.
+        $origin=$_SERVER['HTTP_ORIGIN'] ?? '';
+        if ($origin!=='') {
+            $origins=['https://qa-despachador.triplogix.org','https://www.qa-despachador.triplogix.org',
+                'https://sistema-transporte-seven.vercel.app','https://localhost','http://localhost','capacitor://localhost'];
+            requireThat(in_array($origin,$origins,true),403,'Origen no autorizado');
+            header('Access-Control-Allow-Origin: '.$origin);
+            header('Vary: Origin');
+            header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+            header('Access-Control-Allow-Headers: Authorization, Content-Type');
+        }
+        if ($method==='OPTIONS') { reply(204,null); }
+    }
     if ($path==='/api/whatsapp/consent') {
         header('Access-Control-Allow-Origin: *');
         header('Access-Control-Allow-Methods: POST, OPTIONS');
@@ -67,6 +81,7 @@ try {
         reply(200,['configured'=>$firebase&&$meta&&$hook,'metaConfigured'=>$meta,'firebaseConfigured'=>$firebase,
             'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,
             'pilot'=>$firebaseMode==='service_account' && DispatchPilot::available($settings),'live'=>false,
+            'automation'=>$firebaseMode==='service_account' && DispatchAutomation::policy($settings)!==null,
             'cloudflareQueueConfigured'=>CloudflareQueue::configured($settings),
             'cloudflareQueueHealthy'=>CloudflareQueue::healthy($settings)]);
     }
@@ -86,7 +101,7 @@ try {
     }
     $session=($_GET['session'] ?? '')==='1';
     $history=($_GET['history'] ?? '')==='1';
-    requireThat($session || $history || DispatchPilot::available($settings),409,'Envíos reales desactivados');
+    requireThat($session || $history || DispatchPilot::available($settings) || DispatchAutomation::policy($settings)!==null,409,'Envíos reales desactivados');
     $identity=(new FirebaseIdentity($transport,$credentials,$settings))->verify($_SERVER['HTTP_AUTHORIZATION'] ?? '');
     if ($session) {
         reply(200,['verified'=>true,'role'=>'dispatcher','companyCount'=>count($identity['companies'])]);
@@ -94,6 +109,7 @@ try {
     $query=jsonObject(readBody(1024)); $route=$query['routeId'] ?? null;
     if (!$history) {
         requireThat($credentials->mode()==='service_account',503,'Se requiere la cuenta de servicio renovable');
+        if (($query['action'] ?? null)==='autoDispatch') { reply(200,(new DispatchAutomation($settings,$repo,$transport))->run($identity,$query)); }
         reply(200,(new DispatchPilot($settings,$repo,$transport))->run($identity,$query));
     }
     requireThat(($query['action'] ?? '')==='history' && is_string($route) && preg_match('/^[A-Za-z0-9_-]{10,128}$/D',$route)===1,

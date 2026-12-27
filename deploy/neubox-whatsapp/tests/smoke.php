@@ -308,6 +308,30 @@ try {
     check($result['accepted']===1 && $result['limited']===1 && $transport->sends===1,'Global daily cap counts attempts');
     $result=$auto->run($identity,$input)['results'];
     check($result['duplicate']===1 && $transport->sends===1,'No duplicate resend');
+    $policy=['startAt'=>gmdate('Y-m-d\TH:i:s\Z',time()-120),
+        'expiresAt'=>gmdate('Y-m-d\TH:i:s\Z',time()+3600),'companyIds'=>[$company],'maxDailyMessages'=>'unlimited'];
+    foreach ([0,null,'0',11,'Unlimited'] as $invalid) {
+        writePrivate($folder.'/whatsapp-automation.json',jsonEncode(array_replace($policy,['maxDailyMessages'=>$invalid])));
+        check(DispatchAutomation::policy($config)===null,'Invalid cap fails closed');
+    }
+    writePrivate($folder.'/whatsapp-automation.json',jsonEncode($policy));
+    check(DispatchAutomation::policy($config)['maxDailyMessages']==='unlimited','Explicit unlimited policy');
+    $result=$auto->run($identity,$input)['results'];
+    check($result['accepted']===1 && $result['duplicate']===1 && $result['limited']===0,'Unlimited continues without duplicating');
+    for ($j=0;$j<6;$j++) {
+        $next='ruta-unlimited-'.sprintf('%03d',$j);
+        createRecord($repo,'rutas',$next,$r);
+        $nextInput=['action'=>'autoDispatch','routeId'=>$next,'routeSeal'=>DispatchAutomation::routeSeal($next,$r)];
+        $result=$auto->run($identity,$nextInput)['results'];
+        check($result['accepted']===2 && $result['limited']===0,'Unlimited sends beyond prior cap');
+        $result=$auto->run($identity,$nextInput)['results'];
+        check($result['duplicate']===2 && $result['accepted']===0,'Unlimited deduplication');
+    }
+    $day=(new \DateTimeImmutable('now',new \DateTimeZone('America/Mexico_City')))->format('Ymd');
+    check($transport->sends===14 && $repo->get(CONTROLS,'auto_budget_'.$day)->data['used']===14,'Unlimited maintains auditable count');
+    writePrivate($folder.'/whatsapp-automation.json',jsonEncode(array_replace($policy,['expiresAt'=>gmdate('Y-m-d\TH:i:s\Z',time()-1)])));
+    check(DispatchAutomation::policy($config)===null,'Unlimited does not bypass expiry');
+
 } finally {
     foreach (glob($folder.'/*') as $file) { unlink($file); }
     rmdir($folder);

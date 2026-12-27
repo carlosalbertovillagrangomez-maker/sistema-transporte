@@ -78,10 +78,12 @@ try {
         $firebase=$firebaseMode!=='none';
         $meta=$settings->secret('metaAccessToken')!=='';
         $hook=$settings->secret('metaAppSecret')!=='' && $settings->secret('webhookVerifyToken')!=='';
+        $automationPolicy=$firebaseMode==='service_account' ? DispatchAutomation::policy($settings) : null;
         reply(200,['configured'=>$firebase&&$meta&&$hook,'metaConfigured'=>$meta,'firebaseConfigured'=>$firebase,
             'firebaseMode'=>$firebaseMode,'webhookConfigured'=>$hook,'history'=>$firebase,
             'pilot'=>$firebaseMode==='service_account' && DispatchPilot::available($settings),'live'=>false,
-            'automation'=>$firebaseMode==='service_account' && DispatchAutomation::policy($settings)!==null,
+            'automation'=>$automationPolicy!==null,
+            'automationDailyLimit'=>$automationPolicy['maxDailyMessages'] ?? null,
             'cloudflareQueueConfigured'=>CloudflareQueue::configured($settings),
             'cloudflareQueueHealthy'=>CloudflareQueue::healthy($settings)]);
     }

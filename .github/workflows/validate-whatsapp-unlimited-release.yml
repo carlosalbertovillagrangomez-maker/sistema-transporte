@@ -1,0 +1,99 @@
+name: Validar WhatsApp sin límite diario y compilación Android
+on:
+  push:
+    branches: [feature/whatsapp-unlimited-release-2026-12-26]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: curl, openssl
+      - run: find deploy/neubox-whatsapp -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: php deploy/neubox-whatsapp/tests/smoke.php
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test deploy/cloudflare-whatsapp/worker.test.mjs tests/*.test.js
+      - run: npx vite build
+      - name: Package NEUBOX (no private files)
+        run: |
+          python3 deploy/neubox-whatsapp/package.py /tmp/TRIPLOGIX_NEUBOX_WHATSAPP_SIN_LIMITE.zip
+          unzip -t /tmp/TRIPLOGIX_NEUBOX_WHATSAPP_SIN_LIMITE.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TRIPLOGIX_NEUBOX_WHATSAPP_SIN_LIMITE
+          path: /tmp/TRIPLOGIX_NEUBOX_WHATSAPP_SIN_LIMITE.zip
+          if-no-files-found: error
+  android:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npx vite build
+      - run: npm install --no-save --package-lock=false @capacitor/core@8.4.1 @capacitor/android@8.4.1 @capacitor/cli@8.4.1
+      - run: npx cap add android
+      - run: npx cap sync android
+      - name: Set Android release version and validate SDK
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('android/app/build.gradle')
+          s=p.read_text()
+          s,n=re.subn(r'(?m)^(\s*versionCode\s+)\d+\s*$',r'\g<1>20261226',s)
+          assert n==1, 'Unexpected versionCode entry'
+          s,n=re.subn(r'(?m)^(\s*versionName\s+)"[^"]+"\s*$',r'\g<1>"2026.12.26"',s)
+          assert n==1, 'Unexpected versionName entry'
+          assert 'com.triplogix.dispatcher' in s
+          p.write_text(s)
+          v=Path('android/variables.gradle').read_text()
+          for prop in ('compileSdkVersion','targetSdkVersion'):
+              m=re.search(r'\b'+prop+r'\s*=\s*(\d+)',v)
+              assert m and int(m.group(1))>=36, 'Google Play requires API 36+'
+          PY
+      - name: Build test APK and unsigned Play release bundle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug bundleRelease
+      - name: Verify package and artifact
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" | grep -E '^package:|^targetSdkVersion:'
+          "$AAPT" dump badging "$APK" | grep -q "package: name='com.triplogix.dispatcher' versionCode='20261226' versionName='2026.12.26'"
+          "$AAPT" dump badging "$APK" | grep -Eq "^targetSdkVersion:'(36|3[7-9]|[4-9][0-9])'"
+          unzip -t "$AAB"
+          mkdir -p release
+          cp "$APK" release/TripLogix_Despachador_20261226_PRUEBA.apk
+          cp "$AAB" release/TripLogix_Despachador_20261226_SIN_FIRMA.aab
+          sha256sum release/* > release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TripLogix-Despachador-Android-20261226
+          path: release/*
+          if-no-files-found: error

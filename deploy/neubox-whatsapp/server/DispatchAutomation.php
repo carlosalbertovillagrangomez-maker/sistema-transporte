@@ -27,7 +27,7 @@ final class DispatchAutomation
             if ($start===false || $end===false || $start>time() || $end<=time() || $end-$start>604800
                 || !is_array($ids) || !array_is_list($ids) || count($ids)<1 || count($ids)>10
                 || count(array_filter($ids,DispatchPilot::routeId(...)))!==count($ids)
-                || !is_int($cap) || $cap<1 || $cap>10) { return null; }
+                || ($cap!=='unlimited' && (!is_int($cap) || $cap<1 || $cap>10))) { return null; }
             return $p;
         } catch (\Throwable) { return null; }
     }
@@ -90,10 +90,11 @@ final class DispatchAutomation
         return $c;
     }
 
-    /** One attempt per recipient/role/route, and a global daily cap of attempts.
+    /** One attempt per recipient/role/route, with an auditable global daily counter.
+     * An explicitly authorized unlimited policy never blocks on the daily cap.
      * Reservation is atomic with the delivery ledger; uncertain outcomes cannot be retried.
      */
-    private function reserve(array $candidate,string $id,string $company,string $event,string $role,string $hash,string $uid,int $cap): string
+    private function reserve(array $candidate,string $id,string $company,string $event,string $role,string $hash,string $uid,int|string $cap): string
     {
         $slot='auto_slot_'.digest(jsonEncode([$id,$company,$role,$hash]));
         $day=(new \DateTimeImmutable('now',new \DateTimeZone('America/Mexico_City')))->format('Ymd');
@@ -102,7 +103,7 @@ final class DispatchAutomation
             if ($this->repo->get(CONTROLS,$slot,false) || $this->repo->get(LEDGER,$candidate['id'],false)) { return 'duplicate'; }
             $b=$this->repo->get(CONTROLS,$budget,false); $used=$b?->data['used'] ?? 0;
             requireThat(is_int($used) && $used>=0,503,'Contador automático inválido');
-            if ($used>=$cap) { return 'limited'; }
+            if ($cap!=='unlimited' && $used>=$cap) { return 'limited'; }
             $ledger=['routeId'=>$id,'companyId'=>$company,'event'=>$event,'eventVersion'=>$candidate['version'],
                 'recipientType'=>$role,'recipientHash'=>$hash,'recipientSuffix'=>substr($candidate['body']['to'],-4),
                 'requestedBy'=>$uid,'status'=>'processing','attempts'=>1,'createdAt'=>timestamp(),

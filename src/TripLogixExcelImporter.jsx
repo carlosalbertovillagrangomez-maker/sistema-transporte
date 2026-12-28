@@ -4,6 +4,8 @@ import { extractOperationalWorkbook, isOperationalWorkbook } from './triplogixWo
 import * as XLSX from 'xlsx';
 import { db } from './firebase';
 import { prepareRouteForFirestore } from './triplogixRouteStorage.js';
+import {createDispatchNotifier} from './TripLogixWhatsAppAutoDispatch.js';
+import {resolvePlanningCompany,resolvePlanningPassenger} from './triplogixPlanningNotices.js';
 import { addDoc, collection, getDocs, query, where } from 'firebase/firestore';
 
 const FINAL_DESTINATION_EARLY_MINS = 10;
@@ -145,8 +147,9 @@ const buildSchedules = ({ points, route, mode, date, objectiveTime }) => {
 const normalizeMode = (value) => /SALIDA|REGRESO/i.test(clean(value)) ? 'Regreso' : 'Ida';
 const optIn = value => ['SI','SÍ','YES','TRUE','1','AUTORIZADO'].includes(norm(value));
 
-export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
+export default function TripLogixExcelImporter({ onOperationalWorkbook, dispatcherUid }) {
   const inputRef = useRef(null);
+  const importingRef=useRef(false);
   const [busy, setBusy] = useState(false);
 
   const downloadTemplate = () => {
@@ -163,6 +166,7 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
   };
 
   const importRows = async (rows, sourceMetadata = {}) => {
+    if (importingRef.current) return false;
     if (!Array.isArray(rows) || rows.length === 0) throw new Error('No se encontraron filas en la importación.');
     if (rows.length > 4500) throw new Error('Importa hasta 4500 filas por operación.');
     const groupFor = (row, index) => {
@@ -173,8 +177,13 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
     };
     const routeCount = new Set(rows.map(groupFor)).size;
     if (!window.confirm(`Se importarán hasta ${routeCount} ruta(s) nuevas desde ${sourceMetadata.source === 'google_sheets' ? 'Google Sheets' : 'Excel'}. ¿Confirmar importación?`)) return false;
+    importingRef.current=true;
     setBusy(true);
+    let created=0;
+    const notifier=createDispatchNotifier(dispatcherUid);
     try {
+      const companySnap=await getDocs(collection(db,'clientes'));
+      const companies=companySnap.docs.map(d=>({id:d.id,...d.data()}));
       const driverSnap = await getDocs(collection(db, 'conductores'));
       const drivers = driverSnap.docs.map(d => ({ id: d.id, ...d.data() }));
       const driverByName = (name) => drivers.find(d => norm(d.name) === norm(name));
@@ -208,13 +217,13 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
         groups.get(groupKey).push(point);
       });
 
-      let created = 0;
       let skipped = 0;
       for (const [, rawPoints] of groups) {
         const points = [...rawPoints].sort((a,b) => a.order - b.order);
         const routeKey = points[0].routeKey;
         if (points.length < 2) throw new Error(`${routeKey}: necesita mínimo 2 puntos.`);
         const base = points[0];
+        const company=resolvePlanningCompany(companies,base.company);
         // Sólo se omiten duplicados exactos de la misma pestaña de Google Sheets,
         // mismo día y clave de ruta. No se modifica ningún documento existente.
         if (sourceMetadata.source === 'google_sheets' && base.sourceSheetId) {
@@ -266,7 +275,8 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
           .filter(({p}) => p.pointType === 'PASAJERO')
           .map(({p, i}) => ({
             passengerName: p.passengerName,
-            phone: p.phone,
+            phone: p.phone||resolvePlanningPassenger(company,p.passengerName,'')?.phone||'',
+            stopAddress: p.address,
             whatsappOptIn: p.whatsappOptIn,
             stopIndex: i,
             pickupTime: base.mode === 'Ida' ? p.plannedTime : '',
@@ -291,7 +301,9 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
         };
 
         const payload = {
-          client: base.company || (sourceMetadata.source === 'google_sheets' ? 'Importación Google Sheets' : 'Importación Excel'),
+          clientId: company?.id||'',
+          tripDirection: base.mode,
+          client: company?.name||base.company || (sourceMetadata.source === 'google_sheets' ? 'Importación Google Sheets' : 'Importación Excel'),
           requestUser: passengerSchedule.map(p => p.passengerName).join(', '),
           driver: driver?.name || base.driverName || '',
           driverId: driver?.id || '',
@@ -319,6 +331,7 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
             routingProvider: 'google-directions',
             carpool: {
               mode: base.mode,
+              direction: base.mode,
               officialScheduledTime: base.objectiveTime,
               officialArrivalTime: schedule.officialArrivalTime,
               startTime: schedule.startTime,
@@ -340,21 +353,27 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
           ...(driver ? {
             ofertaPara: driver.id,
             ofertaParaNombre: driver.name,
+            ofertaNombre: driver.name,
             ofertaEstado: 'Pendiente',
+            ofertaTiempo: Date.now(),
             assignmentRequestedAt: nowIso
           } : {})
         };
 
-        await addDoc(collection(db, 'rutas'), prepareRouteForFirestore(payload));
+        const prepared=prepareRouteForFirestore(payload);
+        const saved=await addDoc(collection(db,'rutas'),prepared);
         created += 1;
+        await notifier.notify(saved.id,prepared);
       }
 
-      alert(`✅ Importación terminada: ${created} ruta(s) creadas${skipped ? ` y ${skipped} duplicado(s) omitido(s)` : ''}. Revisa la planificación antes de iniciar los viajes.`);
+      alert(`✅ Importación terminada: ${created} ruta(s) creadas${skipped ? ` y ${skipped} duplicado(s) omitido(s)` : ''}. Revisa la planificación antes de iniciar los viajes.${notifier.summary()}`);
       return created;
     } catch (error) {
       console.error(error);
+      if(created)throw new Error(`Se guardaron ${created} ruta(s) antes del error. Revisa la planificación para no duplicarlas.${notifier.summary()}`);
       throw error;
     } finally {
+      importingRef.current=false;
       setBusy(false);
     }
   };

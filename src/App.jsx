@@ -16,6 +16,7 @@ import Recuperaciones from './Recuperaciones';
 import TripLogixWhatsAppConfig from './TripLogixWhatsAppConfig';
 import TripLogixWhatsAppActions from './TripLogixWhatsAppActions.jsx';
 import {whatsappAuth} from './TripLogixWhatsAppAuth.jsx';
+import {verifiedDispatcher} from './TripLogixDispatcherSession.js';
 import {signOut as signOutWhatsApp} from 'firebase/auth';
 
 // FIREBASE
@@ -734,7 +735,8 @@ class SectionErrorBoundary extends React.Component {
 }
 
 function App() {
-  const [currentUser, setCurrentUser] = useState(null); 
+  const [currentUser, setCurrentUser] = useState(null);
+  const [restoringDispatcher,setRestoringDispatcher]=useState(true); 
   const [activeTab, setActiveTab] = useState('monitoreo');
   
   const { isLoaded } = useJsApiLoader({ id: 'google-map-script', googleMapsApiKey: GOOGLE_MAPS_API_KEY, libraries, language: 'es' });
@@ -783,22 +785,37 @@ function App() {
   const prevLocRef = useRef(null);
   const [carHeading, setCarHeading] = useState(0);
 
-  // Mantener la sesión del despachador al refrescar la página.
+  // Restore a verified Firebase session without another login in WhatsApp.
   useEffect(() => {
-      try {
-          const raw = localStorage.getItem('triplogix_dispatcher_session');
-          if (!raw) return;
-          const savedUser = JSON.parse(raw);
-          if (savedUser?.name) setCurrentUser(savedUser);
-      } catch (sessionError) {
-          console.warn('No se pudo restaurar la sesión del despachador:', sessionError);
-          localStorage.removeItem('triplogix_dispatcher_session');
-      }
+      let active=true;
+      (async()=>{
+          try{
+              const auth=whatsappAuth();
+              await auth.authStateReady();
+              if(auth.currentUser){
+                  try{
+                      const user=await verifiedDispatcher(auth.currentUser);
+                      if(active){setCurrentUser(user);localStorage.removeItem('triplogix_dispatcher_session');}
+                      return;
+                  }catch{await signOutWhatsApp(auth).catch(()=>{});}
+              }
+              const raw=localStorage.getItem('triplogix_dispatcher_session');
+              if(raw){
+                  const saved=JSON.parse(raw);
+                  if(saved?.name&&!saved.secureDispatcher&&active)setCurrentUser(saved);
+              }
+          }catch{localStorage.removeItem('triplogix_dispatcher_session');}
+          finally{if(active)setRestoringDispatcher(false);}
+      })();
+      return()=>{active=false;};
   }, []);
 
   const handleDispatcherLogin = useCallback((user) => {
       setCurrentUser(user);
-      try { localStorage.setItem('triplogix_dispatcher_session', JSON.stringify(user)); } catch (_) {}
+      try {
+          if(user.secureDispatcher)localStorage.removeItem('triplogix_dispatcher_session');
+          else localStorage.setItem('triplogix_dispatcher_session',JSON.stringify(user));
+      } catch (_) {}
   }, []);
 
   const handleDispatcherLogout = useCallback(() => {
@@ -1550,6 +1567,7 @@ const getFilteredAndSortedRoutes = () => {
   const activeNotificationRoutes = liveRoutes.filter(route => isDispatcherNotificationUnread(route) || isDispatcherCancellationUnread(route) || unreadChatRouteIds.includes(route.id) || unreadCancellationRouteIds.includes(route.id));
   const selectedOnlineDriver = onlineDrivers.find(driver => driver.id === selectedDriverId) || null;
 
+  if (restoringDispatcher) return <div className="min-h-screen grid place-items-center text-slate-500">Verificando sesión…</div>;
   if (!currentUser) return <Login onLogin={handleDispatcherLogin} />;
 
   if (currentUser?.role === 'EmpresaMonitor') {

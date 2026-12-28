@@ -12,7 +12,8 @@ import {planFingerprint} from './triplogixLiveProgram.js';
 import TripLogixExcelImporter from './TripLogixExcelImporter';
 import TripLogixOperationalImporter from './TripLogixOperationalImporter';
 import TripLogixWhatsAppActions from './TripLogixWhatsAppActions';
-import {notifyNewRoutes} from './TripLogixWhatsAppAutoDispatch.js';
+import {notifyNewRoutes,createDispatchNotifier} from './TripLogixWhatsAppAutoDispatch.js';
+import {manualNoticePassengers} from './triplogixPlanningNotices.js';
 import {prepareRouteForFirestore} from './triplogixRouteStorage.js';
 import TripLogixQuickDriver from './TripLogixQuickDriver';
 import TripLogixAIAssistant from './TripLogixAIAssistant';
@@ -510,7 +511,10 @@ const buildImmutableOriginalPlan = ({ routeInfo, startPoint, waypoints, endPoint
     endCoords: endPoint ? { lat: endPoint.lat, lng: endPoint.lng } : null
 });
 
-export default function Planificacion() {
+export default function Planificacion({currentUser}={}) {
+  const dispatcherUid=currentUser?.secureDispatcher===true?currentUser.id:null;
+  const manualSavingRef=useRef(false);
+  const [manualSaving,setManualSaving]=useState(false);
   const [showModal, setShowModal] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [routeToAssign, setRouteToAssign] = useState(null);
@@ -552,6 +556,7 @@ export default function Planificacion() {
   const [planTimeTo, setPlanTimeTo] = useState('');
 
   const [viewRoute, setViewRoute] = useState(null);
+  const [manualNoticeDirection,setManualNoticeDirection]=useState('Ida');
   const [newRoute, setNewRoute] = useState({ client: '', requestUser: '', driver: '', driverId: '', status: 'Pendiente', serviceType: 'Programado', scheduledDate: '', scheduledTime: '' });
   const [selectedClientData, setSelectedClientData] = useState(null);
 
@@ -783,6 +788,7 @@ export default function Planificacion() {
       setWalkUpMode(false);
       setWalkUpPassengers([{ name: '', phone: '' }]);
       setWalkUpPricing(createWalkUpPricingDefaults());
+      setManualNoticeDirection('Ida');
       setNewRoute({ client: '', requestUser: '', driver: '', driverId: '', status: 'Pendiente', serviceType: 'Programado', scheduledDate: '', scheduledTime: '' });
       setStartPoint({ address: '', lat: null, lng: null, contact: '', passengerName: '', phone: '' });
       setEndPoint({ address: '', lat: null, lng: null, contact: '', passengerName: '', phone: '' });
@@ -960,6 +966,23 @@ export default function Planificacion() {
           updatedAt: nowIso
       };
 
+      // New scheduled manual routes use the same notice schema as cuadrillas.
+      // Preserve past plans and do not send new-service notices when editing.
+      if (!existingRoute && !walkUpMode && isProgramado) {
+          rutaSave.tripDirection=manualNoticeDirection;
+          rutaSave.startTime=newRoute.scheduledTime;
+          rutaSave.passengerSchedule=manualNoticePassengers({
+              company:selectedClientData,start:startPoint,waypoints,end:endPoint,
+              direction:manualNoticeDirection,time:newRoute.scheduledTime,segments:routeInfo.segments
+          });
+          if(newRoute.driverId){
+              rutaSave.ofertaPara=newRoute.driverId;
+              rutaSave.ofertaNombre=newRoute.driver;
+              rutaSave.ofertaEstado='Pendiente';
+              rutaSave.ofertaTiempo=Date.now();
+              rutaSave.assignmentRequestedAt=nowIso;
+          }
+      }
       if (!walkUpMode && Array.isArray(existingRoute?.endCoords?.passengersSchedule)) {
           rutaSave.endCoords.passengersSchedule = existingRoute.endCoords.passengersSchedule;
           rutaSave.endCoords.sharedMeetingPoint = existingRoute.endCoords.sharedMeetingPoint === true;
@@ -1000,6 +1023,8 @@ export default function Planificacion() {
           rutaSave.pricingPolicy = existingRoute?.pricingPolicy || 'dispatcher_hidden_during_trip';
       }
 
+      if(manualSavingRef.current)return;
+      manualSavingRef.current=true;setManualSaving(true);
       try {
           if (editingPlannedRouteId && existingRoute) {
               if (!['Pendiente', 'Aceptada'].includes(existingRoute.status)) {
@@ -1036,10 +1061,13 @@ export default function Planificacion() {
               });
               alert("✅ Ruta planeada actualizada. El plan original quedó conservado para auditoría.");
           } else {
-              await addDoc(collection(db, "rutas"), prepareRouteForFirestore(rutaSave));
+              const prepared=prepareRouteForFirestore(rutaSave);
+              const created=await addDoc(collection(db, "rutas"), prepared);
+              const noticeSummary=!walkUpMode&&isProgramado
+                  ? await notifyNewRoutes([{routeId:created.id,route:prepared}],dispatcherUid) : '';
               alert(walkUpMode
                   ? `✅ Servicio ocasional creado. Cotización inicial: ${rutaSave.currency} ${quotedTotal.toFixed(2)}.`
-                  : "✅ Ruta creada correctamente."
+                  : "✅ Ruta creada correctamente."+noticeSummary
               );
           }
 
@@ -1047,7 +1075,7 @@ export default function Planificacion() {
       } catch (e) {
           console.error(e);
           alert(e.message || "No se pudo guardar la ruta.");
-      }
+      }finally{manualSavingRef.current=false;setManualSaving(false);}
   };
 
   const openEditPlannedRoute = (route, event) => {
@@ -2393,11 +2421,13 @@ export default function Planificacion() {
 
               preparedTrips.push(prepareRouteForFirestore(newTrip));
           }
+          const notifier=createDispatchNotifier(dispatcherUid);
           for (const prepared of preparedTrips) {
               const created = await addDoc(collection(db, "rutas"), prepared);
               createdRouteIds.push({routeId:created.id,route:prepared});
+              await notifier.notify(created.id,prepared);
           }
-          const noticeSummary = await notifyNewRoutes(createdRouteIds);
+          const noticeSummary = notifier.summary();
           alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas.${noticeSummary}`);
           setShowCarpoolModal(false);
       } catch(e) {
@@ -2519,7 +2549,7 @@ export default function Planificacion() {
           </div>
           <div className="grid grid-cols-1 sm:flex gap-2 sm:gap-3 flex-wrap sm:justify-end w-full lg:w-auto">
               <TripLogixAIAssistant clients={availableClients} onApply={applyAiScheduleToCarpool} />
-              <TripLogixExcelImporter onOperationalWorkbook={data => {
+              <TripLogixExcelImporter dispatcherUid={dispatcherUid} onOperationalWorkbook={data => {
                 setTemporaryDriverSuggestions(Array.isArray(data.drivers) ? data.drivers : []);
                 setOperationalWorkbook(data);
               }} />
@@ -3246,12 +3276,20 @@ export default function Planificacion() {
                                     <button type="button" onClick={() => setNewRoute({...newRoute, serviceType: 'Programado'})} className={`flex-1 py-2.5 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition ${newRoute.serviceType === 'Programado' ? 'bg-slate-800 border-slate-800 text-white shadow-sm' : 'bg-white border-slate-200 text-slate-400'}`}><Calendar className="w-4 h-4" /> PROGRAMADO</button>
                                 </div>
 
-                                {isProgramado && (
+                                {isProgramado && (<>
                                     <div className="grid grid-cols-2 gap-3 mt-3">
                                         <input type="date" className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-sm outline-none focus:border-orange-400" value={newRoute.scheduledDate} onChange={(e) => setNewRoute({...newRoute, scheduledDate: e.target.value})} />
                                         <TimeField value={newRoute.scheduledTime} onChange={(value) => setNewRoute({...newRoute, scheduledTime: value})} />
                                     </div>
-                                )}
+                                    {isProgramado&&!walkUpMode&&!editingPlannedRouteId&&<div className="mt-3">
+                                      <label className="text-xs font-bold text-slate-500 uppercase">Trayecto para aviso WhatsApp</label>
+                                      <select value={manualNoticeDirection} onChange={e=>setManualNoticeDirection(e.target.value)} className="w-full mt-1.5 bg-white border border-slate-300 rounded-lg p-2.5 text-sm">
+                                        <option value="Ida">Ida · recogida de pasajeros</option>
+                                        <option value="Regreso">Regreso · salida desde empresa</option>
+                                      </select>
+                                      <p className="text-xs text-slate-500 mt-1">Se avisa solo a pasajeros y conductores autorizados con horario y contacto válidos.</p>
+                                    </div>}
+                                </>)}
 
                                 {!walkUpMode ? (
                                     <div className="mt-4">
@@ -3480,7 +3518,7 @@ export default function Planificacion() {
                 </div>
                 <div className="p-4 border-t border-slate-200 flex justify-end gap-3 shrink-0 bg-white">
                     <button onClick={resetManualRouteForm} className="px-6 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancelar</button>
-                    <button onClick={handleSaveRoute} className="px-6 py-2.5 text-sm font-black text-white bg-slate-800 rounded-lg hover:bg-slate-900 shadow-lg flex items-center gap-2 transition"><Navigation className="w-4 h-4"/> {editingPlannedRouteId ? 'Guardar Cambios' : 'Confirmar Ruta'}</button>
+                    <button disabled={manualSaving} onClick={handleSaveRoute} className="px-6 py-2.5 text-sm font-black text-white bg-slate-800 rounded-lg hover:bg-slate-900 shadow-lg flex items-center gap-2 transition"><Navigation className="w-4 h-4"/> {manualSaving?'Guardando…':editingPlannedRouteId ? 'Guardar Cambios' : 'Confirmar Ruta'}</button>
                 </div>
             </div>
         </div>

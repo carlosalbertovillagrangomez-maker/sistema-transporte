@@ -8,8 +8,8 @@ export async function whatsappRequest(body){
  await reload(user);
  if(!user.emailVerified)throw new Error('Verifica tu correo antes de utilizar WhatsApp.');
  const endpoint=body.action==='history'?'/api/whatsapp/sync?history=1':'/api/whatsapp/sync';
- const r=await fetch(whatsappApiUrl(endpoint),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body)});
- const data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo consultar WhatsApp.');return data;
+ const r=await fetch(whatsappApiUrl(endpoint),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+ const data=await r.json();if(!r.ok){const error=new Error(data.error||'No se pudo consultar WhatsApp.');error.status=r.status;throw error;}return data;
 }
 export function WhatsAppSecureLogin({allowEnrollment=false}){
  const [user,setUser]=useState(null),[email,setEmail]=useState(''),[alias,setAlias]=useState(''),[password,setPassword]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[verified,setVerified]=useState(false),[mode,setMode]=useState(allowEnrollment?'enroll':'login');
@@ -73,5 +73,14 @@ export function WhatsAppSecureLogin({allowEnrollment=false}){
    </form>
   </>}
   {message&&<p role="status" className="text-sm text-slate-700">{message}</p>}
+ </div>;
+}
+
+export function WhatsAppDispatcherStatus(){
+ const [user,setUser]=useState(null);
+ useEffect(()=>onAuthStateChanged(whatsappAuth(),setUser),[]);
+ return <div className="rounded-xl border p-3 text-sm" role="status">
+  {user?.emailVerified ? <>Sesión del Despachador: <strong>{user.email}</strong>. Los permisos se verifican en el servidor.</> :
+   <>Para consultar o enviar avisos, inicia sesión en el Despachador con tu correo autorizado. No se requiere otro acceso en Configuración de WhatsApp.</>}
  </div>;
 }

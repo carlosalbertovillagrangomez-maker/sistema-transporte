@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { User, Lock, ArrowRight, Loader2 } from 'lucide-react';
 import { db } from './firebase';
+import {loginDispatcher,resetDispatcherPassword} from './TripLogixDispatcherSession.js';
+import {getAuth,signOut} from 'firebase/auth';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 
 const bytesToHex = (bytes) => Array.from(bytes).map(value => value.toString(16).padStart(2, '0')).join('');
@@ -25,13 +27,22 @@ export default function Login({ onLogin }) {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [legacy,setLegacy]=useState(false);
+  const [notice,setNotice]=useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setIsLoading(true);
     setError('');
+    setNotice('');
 
     try {
+      if (!legacy) {
+        onLogin(await loginDispatcher(email,password));
+        return;
+      }
+      // Legacy access remains for ongoing operations, but cannot authorize WhatsApp.
+      await signOut(getAuth());
       // 1. LLAVE MAESTRA (Para que el dueño siempre pueda entrar)
       if (email.trim().toLowerCase() === 'admin@triplogix.com' && password === 'admin123') {
         onLogin({ id: 'superadmin', name: 'Administrador Principal', role: 'SuperAdmin', email: 'admin@triplogix.com' });
@@ -58,7 +69,8 @@ export default function Login({ onLogin }) {
       }
 
       // Éxito: Pasamos el usuario completo a la App
-      onLogin(userData);
+      const {password: _password,passwordHash: _hash,passwordSalt: _salt,...safeUser}=userData;
+      onLogin(safeUser);
 
     } catch (err) {
       setError(err.message || 'Error al iniciar sesión.');
@@ -97,6 +109,9 @@ export default function Login({ onLogin }) {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="text-sm text-slate-200">
+            {legacy?'Acceso anterior: planificación operativa sin avisos automáticos.':'Usa el correo y la contraseña que ya tienes autorizados para WhatsApp. Un solo acceso para planificar y enviar avisos.'}
+          </div>
           
           <div className="space-y-2">
             <label className="text-[10px] font-black tracking-widest text-slate-400 uppercase ml-1">Correo Corporativo</label>
@@ -109,7 +124,7 @@ export default function Login({ onLogin }) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full pl-12 pr-4 py-3.5 bg-slate-900/60 border border-slate-700 text-white rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent outline-none transition placeholder-slate-600 font-medium"
-                placeholder="admin@triplogix.com"
+                placeholder="correo@triplogix.org"
                 required
               />
             </div>
@@ -155,6 +170,11 @@ export default function Login({ onLogin }) {
           </button>
         </form>
 
+        <div className="mt-4 space-y-2 text-center text-sm text-slate-300">
+          {!legacy&&<button type="button" className="underline" disabled={isLoading} onClick={async()=>{setError('');try{await resetDispatcherPassword(email);setNotice('Si tu cuenta está habilitada, recibirás un correo de recuperación.');}catch(e){setError(e.message||'No se pudo recuperar la contraseña.');}}}>Recuperar contraseña</button>}
+          {notice&&<p role="status">{notice}</p>}
+          <button type="button" className="block w-full underline" disabled={isLoading} onClick={()=>{setLegacy(!legacy);setError('');setNotice('');setPassword('');}}>{legacy?'Volver al acceso único autorizado':'Acceso anterior (sin avisos de WhatsApp)'}</button>
+        </div>
         <div className="mt-8 text-center">
             <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
                 ¿Problemas de acceso? <a href="#" className="text-orange-400 hover:text-orange-300 transition ml-1">Contactar Soporte IT</a>

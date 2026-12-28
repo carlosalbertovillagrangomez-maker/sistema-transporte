@@ -13,6 +13,7 @@ import TripLogixExcelImporter from './TripLogixExcelImporter';
 import TripLogixOperationalImporter from './TripLogixOperationalImporter';
 import TripLogixWhatsAppActions from './TripLogixWhatsAppActions';
 import {notifyNewRoutes} from './TripLogixWhatsAppAutoDispatch.js';
+import {prepareRouteForFirestore} from './triplogixRouteStorage.js';
 import TripLogixQuickDriver from './TripLogixQuickDriver';
 import TripLogixAIAssistant from './TripLogixAIAssistant';
 import TripLogixCorporatePlanner from './TripLogixCorporatePlanner.jsx';
@@ -1029,11 +1030,13 @@ export default function Planificacion() {
                       throw new Error('Otro operador cambió esta ruta. Cierra la edición y vuelve a abrirla desde la programación actual; no se sobrescribieron los cambios.');
                   const patch={...rutaSave};
                   delete patch.chat;
+                  const compact=prepareRouteForFirestore({...current.data(),...patch},{editing:true,preserveOriginal:Boolean(current.data().originalPlan)});
+                  for (const key of Object.keys(patch)) patch[key]=compact[key];
                   tx.update(ref,patch);
               });
               alert("✅ Ruta planeada actualizada. El plan original quedó conservado para auditoría.");
           } else {
-              await addDoc(collection(db, "rutas"), rutaSave);
+              await addDoc(collection(db, "rutas"), prepareRouteForFirestore(rutaSave));
               alert(walkUpMode
                   ? `✅ Servicio ocasional creado. Cotización inicial: ${rutaSave.currency} ${quotedTotal.toFixed(2)}.`
                   : "✅ Ruta creada correctamente."
@@ -2052,6 +2055,7 @@ export default function Planificacion() {
       setDispatchingGroups(true);
       try {
           const createdRouteIds = [];
+          const preparedTrips = [];
           for (const g of validGroups) {
               const passengerStops = buildPassengerStopsForGroup(g);
               if (!passengerStops.length) {
@@ -2387,8 +2391,11 @@ export default function Planificacion() {
                   createdDate: createdAt
               };
 
-              const created = await addDoc(collection(db, "rutas"), newTrip);
-              createdRouteIds.push({routeId:created.id,route:newTrip});
+              preparedTrips.push(prepareRouteForFirestore(newTrip));
+          }
+          for (const prepared of preparedTrips) {
+              const created = await addDoc(collection(db, "rutas"), prepared);
+              createdRouteIds.push({routeId:created.id,route:prepared});
           }
           const noticeSummary = await notifyNewRoutes(createdRouteIds);
           alert(`✅ ${createdRouteIds.length} rutas de ${globalCarpool.mode} creadas.${noticeSummary}`);

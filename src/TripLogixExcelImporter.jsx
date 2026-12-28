@@ -3,6 +3,7 @@ import TripLogixGoogleSheetsImporter from './TripLogixGoogleSheetsImporter';
 import { extractOperationalWorkbook, isOperationalWorkbook } from './triplogixWorkbook';
 import * as XLSX from 'xlsx';
 import { db } from './firebase';
+import { prepareRouteForFirestore } from './triplogixRouteStorage.js';
 import { addDoc, collection, getDocs, query, where } from 'firebase/firestore';
 
 const FINAL_DESTINATION_EARLY_MINS = 10;
@@ -344,7 +345,7 @@ export default function TripLogixExcelImporter({ onOperationalWorkbook }) {
           } : {})
         };
 
-        await addDoc(collection(db, 'rutas'), payload);
+        await addDoc(collection(db, 'rutas'), prepareRouteForFirestore(payload));
         created += 1;
       }
 
